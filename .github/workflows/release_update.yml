@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       artifactName:
-        description: Artifact name (e.g. Bellerophon-v1.1.1-api102.apk)
+        description: Artifact name (e.g. Bellerophon-v1.2.0-api102.apk)
         type: string
         required: true
       tagName:
-        description: Tag name (e.g. v1.1.1)
+        description: Tag name (e.g. v1.2.0)
         type: string
         required: true
       prerelease:
@@ -17,7 +17,7 @@ on:
         required: true
         default: false
       releaseName:
-        description: Release name (e.g. Bellerophon v1.1.1)
+        description: Release name (e.g. Bellerophon v1.2.0)
         type: string
         required: true
 
@@ -34,7 +34,15 @@ jobs:
           distribution: 'zulu'
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
-      - name: Run Lint & Build release APK (debug-signed)
+      - name: Write sign info
+        id: sign-release-apk
+        run: |
+          echo "${{ secrets.KEYSTORE }}" | base64 -d > ${{ github.workspace }}/key.jks
+          echo "storeFile=${{ github.workspace }}/key.jks" >> keystore.properties
+          echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}" >> keystore.properties
+          echo "keyAlias=${{ secrets.KEY_ALIAS }}" >> keystore.properties
+          echo "keyPassword=${{ secrets.KEY_PASSWORD }}" >> keystore.properties
+      - name: Run Lint & Build release APK
         run: ./gradlew lintDebug assembleRelease
       - name: Rename artifact
         env:
