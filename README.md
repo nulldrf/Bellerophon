@@ -1,22 +1,16 @@
 # Bellerophon
 
-Modern **libxposed API 102** Xposed module for Samsung One UI that slays aggressive **Chimera** and **SLMK** background app killing while leaving native `lmkd` and kernel OOM intact.
-
-## What it hooks (`system` / `system_server`)
-- **Chimera (`com.android.server.chimera`)**
-  - `AggressivePolicyHandler.executePolicy` → returns `0`
-  - `ConservativePolicyHandler.executePolicy` → returns `0`
-  - `PolicyHandler.quickKill` → no-op (disables Camera / Big Game QuickReclaim pre-kills)
-  - `PolicyHandler.onDeviceIdle` → no-op (disables Doze idle kills)
-- **SLMK (`com.android.server.bgslotmanager`)**
-  - `BGSlotManager.changeBGSlot` → raises `originCachedMax = 32`, `originEmptyMax = 48`, clears `BGSlotState = 0`
-  - `BGSlotManager.setCameraBGSlot` / `setHighResBGSlot` → no-ops
-  - `CameraKillModeManager.doLmkdCameraKillMode` / `doReduceBackgroundCached` → no-ops (disables `lmkd` camera kill-boost opcode 13)
+Modern **libxposed API 102** Xposed module for Samsung One UI that slays or tames aggressive **Chimera** and **SLMK** background app killing while leaving native `lmkd` and kernel OOM intact.
 
 ## Features
-- **libxposed API 102 Hot Reload (`autoHotReload=true`)**: Reboot once after initial install; subsequent updates atomically replace hooks and re-apply `BGSlotManager` limits inside `system_server` without rebooting.
+- **Simple Material You / Lawnchair-style Control UI**:
+  - **Master switch** to toggle all hooks live
+  - **Chimera mode**: **Disable** completely, **Tame** (custom Target Free RAM in MB + custom Protected LRU process count), or **Stock**
+  - **Chimera extra toggles**: Block **QuickReclaim** pre-kills (Camera / Big Games) & **Device-Idle (Doze)** kills
+  - **SLMK / DHA tuning**: Custom `BGSlotManager` `dha_cached_max` & `dha_empty_max` sliders (applied live), plus toggles to block **Camera/High-Res slot shrink** and **Camera LMKD kill boost** (opcode 13)
+- **Live RemotePreferences + libxposed API 102 Hot Reload (`autoHotReload=true`)**: Reboot once after initial install; all UI changes apply immediately in `system_server` without rebooting, and APK updates hot-reload hooks in place.
 - **Protective exception mode**: All hooks run with `ExceptionMode.PROTECTIVE` and individual `try/catch` guards.
-- **Cirno compatible**: Does not touch cgroup/SIGSTOP freezer, `CachedAppOptimizer`, `ProcessList.setOomAdj`, or signal hooks.
+- **Cache freezing compatible**: Does not touch cgroup/SIGSTOP freezer, `CachedAppOptimizer`, `ProcessList.setOomAdj`, or signal hooks.
 
 ## Requirements
 - Rooted Samsung device with an Xposed framework supporting **libxposed API 102**
