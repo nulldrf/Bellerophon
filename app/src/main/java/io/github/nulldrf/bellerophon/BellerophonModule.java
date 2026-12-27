@@ -16,15 +16,18 @@ import io.github.libxposed.api.XposedModule;
 /**
  * Bellerophon — Modern libxposed API 102 module for Samsung One UI (services.jar).
  *
- * Targets exclusively Samsung Chimera and SLMK (BGSlotManager / CameraKillModeManager).
- * Cache freezing compatible: never hooks cgroup/SIGSTOP freezer, CachedAppOptimizer,
- * ProcessList.setOomAdj, or signal dispatch.
+ * Strictly scoped to system_server only; detaches immediately if ever loaded in any
+ * other process. Targets exclusively Samsung Chimera and SLMK (BGSlotManager /
+ * CameraKillModeManager). Cache freezing compatible: never hooks cgroup/SIGSTOP
+ * freezer, CachedAppOptimizer, ProcessList.setOomAdj, or signal dispatch.
  *
- * Supports live RemotePreferences updates and API 102 hot reload inside system_server.
+ * Supports live RemotePreferences updates and fail-safe API 102 hot reload inside
+ * system_server.
  */
 public class BellerophonModule extends XposedModule {
     private static final String TAG = "Bellerophon";
 
+    private volatile boolean inSystemServer = false;
     private volatile ClassLoader systemClassLoader;
     private volatile SharedPreferences remotePrefs;
     private SharedPreferences.OnSharedPreferenceChangeListener prefsListener;
@@ -46,80 +49,161 @@ public class BellerophonModule extends XposedModule {
     private volatile boolean slmkBlockSlotShrink = Prefs.DEF_SLMK_BLOCK_SLOT_SHRINK;
     private volatile boolean slmkBlockCamKillBoost = Prefs.DEF_SLMK_BLOCK_CAM_KILL_BOOST;
 
+    private static boolean isSystemServerProcess(String processName) {
+        return "system_server".equals(processName) || "android".equals(processName);
+    }
+
     @Override
     public void onModuleLoaded(@NonNull ModuleLoadedParam param) {
-        log(Log.INFO, TAG, "Loaded in process=" + param.getProcessName()
-                + " framework=" + getFrameworkName()
-                + " api=" + getApiVersion());
+        String proc = param.getProcessName();
+        if (!isSystemServerProcess(proc)) {
+            log(Log.WARN, TAG, "Loaded in non-system_server process (" + proc + "); detaching");
+            try {
+                detach();
+            } catch (Throwable ignored) {
+            }
+            return;
+        }
+        this.inSystemServer = true;
+        log(Log.INFO, TAG, "Loaded in system_server (process=" + proc
+                + ", framework=" + getFrameworkName()
+                + ", api=" + getApiVersion() + ")");
         initRemotePrefs();
     }
 
     @Override
     public void onSystemServerStarting(@NonNull SystemServerStartingParam param) {
+        this.inSystemServer = true;
         this.systemClassLoader = param.getClassLoader();
         initRemotePrefs();
         log(Log.INFO, TAG, "onSystemServerStarting: installing Chimera & SLMK hooks");
-        installAllHooks(this.systemClassLoader, false);
+        Set<String> installed = installAllHooks(this.systemClassLoader, false);
+        log(Log.INFO, TAG, "onSystemServerStarting: installed " + installed.size() + " hooks");
     }
 
     @Override
     public boolean onHotReloading(@NonNull HotReloadingParam param) {
-        // Unregister module-classloader listener before retiring old generation
-        unregisterPrefsListener();
-        // Only pass bootstrap / system_server objects (never old module-classloader objects)
-        param.setSavedInstanceState(new Object[]{
-                this.systemClassLoader,
-                this.stockCachedMax,
-                this.stockEmptyMax
-        });
-        log(Log.INFO, TAG, "onHotReloading: handing off state to new generation");
-        return true;
+        if (!this.inSystemServer || this.systemClassLoader == null) {
+            log(Log.WARN, TAG, "onHotReloading: rejecting hot reload (inSystemServer="
+                    + this.inSystemServer + ", hasClassLoader=" + (this.systemClassLoader != null) + ")");
+            return false;
+        }
+        try {
+            // Unregister module-classloader listener before retiring old generation
+            unregisterPrefsListener();
+            // Only pass bootstrap / system_server objects (never old module-classloader objects)
+            param.setSavedInstanceState(new Object[]{
+                    this.systemClassLoader,
+                    this.stockCachedMax,
+                    this.stockEmptyMax
+            });
+            log(Log.INFO, TAG, "onHotReloading: state saved, ready to hand off to new generation");
+            return true;
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "onHotReloading: failed to prepare state, canceling hot reload", t);
+            return false;
+        }
     }
 
     @Override
     public void onHotReloaded(@NonNull HotReloadedParam param) {
-        Object saved = param.getSavedInstanceState();
-        if (saved instanceof Object[] arr && arr.length >= 3) {
-            if (arr[0] instanceof ClassLoader cl) {
-                this.systemClassLoader = cl;
-            }
-            if (arr[1] instanceof Integer c) {
-                this.stockCachedMax = c;
-            }
-            if (arr[2] instanceof Integer e) {
-                this.stockEmptyMax = e;
-            }
-        } else if (saved instanceof ClassLoader cl) {
-            this.systemClassLoader = cl;
-        }
-
-        if (this.systemClassLoader == null) {
-            log(Log.WARN, TAG, "onHotReloaded: systemClassLoader is null, unhooking old hooks");
-            for (HookHandle oldHandle : param.getOldHookHandles()) {
+        List<HookHandle> oldHandles = param.getOldHookHandles();
+        try {
+            String proc = param.getProcessName();
+            if (!isSystemServerProcess(proc)) {
+                log(Log.WARN, TAG, "onHotReloaded in non-system_server process (" + proc + "); cleaning up and detaching");
+                unhookAllSafely(oldHandles);
                 try {
-                    oldHandle.unhook();
+                    detach();
                 } catch (Throwable ignored) {
                 }
+                return;
             }
+            this.inSystemServer = true;
+
+            // 1. Restore saved state from previous generation
+            Object saved = param.getSavedInstanceState();
+            if (saved instanceof Object[] arr && arr.length >= 3) {
+                if (arr[0] instanceof ClassLoader cl) {
+                    this.systemClassLoader = cl;
+                }
+                if (arr[1] instanceof Integer c) {
+                    this.stockCachedMax = c;
+                }
+                if (arr[2] instanceof Integer e) {
+                    this.stockEmptyMax = e;
+                }
+            } else if (saved instanceof ClassLoader cl) {
+                this.systemClassLoader = cl;
+            }
+
+            // 2. Fallback: recover system_server ClassLoader from an existing hook handle if needed
+            if (this.systemClassLoader == null && oldHandles != null) {
+                for (HookHandle oldHandle : oldHandles) {
+                    try {
+                        ClassLoader recovered = oldHandle.getExecutable().getDeclaringClass().getClassLoader();
+                        if (recovered != null) {
+                            this.systemClassLoader = recovered;
+                            log(Log.WARN, TAG, "onHotReloaded: recovered systemClassLoader from old HookHandle");
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+
+            if (this.systemClassLoader == null) {
+                log(Log.ERROR, TAG, "onHotReloaded: unable to obtain systemClassLoader; unhooking old hooks safely");
+                unhookAllSafely(oldHandles);
+                return;
+            }
+
+            // 3. Reconnect RemotePreferences and atomically replace hooks by stable ID
+            initRemotePrefs();
+            log(Log.INFO, TAG, "onHotReloaded: atomically replacing hooks in system_server");
+            Set<String> installedIds = installAllHooks(this.systemClassLoader, true);
+
+            if (installedIds.isEmpty()) {
+                log(Log.ERROR, TAG, "onHotReloaded: 0 hooks installed; cleaning up old hooks to avoid stale generation");
+                unhookAllSafely(oldHandles);
+                return;
+            }
+
+            // 4. Unhook any old hooks whose IDs are no longer installed in this generation
+            if (oldHandles != null) {
+                int cleaned = 0;
+                for (HookHandle oldHandle : oldHandles) {
+                    try {
+                        String oldId = oldHandle.getId();
+                        if (oldId == null || !installedIds.contains(oldId)) {
+                            oldHandle.unhook();
+                            cleaned++;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                log(Log.INFO, TAG, "onHotReloaded: active=" + installedIds.size()
+                        + ", retiredStale=" + cleaned);
+            }
+
+            // 5. Re-apply live BGSlotManager limits safely
+            applyBgSlotLimitsNow(this.systemClassLoader);
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "onHotReloaded: unexpected error, unhooking old handles to protect system_server", t);
+            unhookAllSafely(oldHandles);
+        }
+    }
+
+    private static void unhookAllSafely(List<HookHandle> handles) {
+        if (handles == null) {
             return;
         }
-
-        initRemotePrefs();
-        log(Log.INFO, TAG, "onHotReloaded: atomically replacing hooks in system_server");
-        Set<String> installedIds = installAllHooks(this.systemClassLoader, true);
-
-        // Unhook any old hooks whose IDs are no longer installed in this generation
-        for (HookHandle oldHandle : param.getOldHookHandles()) {
+        for (HookHandle handle : handles) {
             try {
-                String oldId = oldHandle.getId();
-                if (oldId == null || !installedIds.contains(oldId)) {
-                    oldHandle.unhook();
-                }
+                handle.unhook();
             } catch (Throwable ignored) {
             }
         }
-
-        applyBgSlotLimitsNow(this.systemClassLoader);
     }
 
     private void initRemotePrefs() {
@@ -467,6 +551,9 @@ public class BellerophonModule extends XposedModule {
     }
 
     private void applyBgSlotLimitsNow(ClassLoader cl) {
+        if (!this.masterEnabled && this.stockCachedMax < 0) {
+            return;
+        }
         try {
             Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
             Object dha = dhaClass.getDeclaredMethod("getInstance").invoke(null);
@@ -475,6 +562,12 @@ public class BellerophonModule extends XposedModule {
             }
             Object bgSlot = dhaClass.getDeclaredMethod("getBGSlotManagerInstance").invoke(dha);
             if (bgSlot == null) {
+                return;
+            }
+            // Only apply if BGSlotManager.mDynamicHiddenApp has finished boot init
+            Field dhaField = bgSlot.getClass().getDeclaredField("mDynamicHiddenApp");
+            dhaField.setAccessible(true);
+            if (dhaField.get(bgSlot) == null) {
                 return;
             }
             Method changeBGSlot = bgSlot.getClass().getDeclaredMethod("changeBGSlot");
