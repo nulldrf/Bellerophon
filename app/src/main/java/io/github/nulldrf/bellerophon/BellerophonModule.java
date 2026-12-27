@@ -48,6 +48,10 @@ public class BellerophonModule extends XposedModule {
     private volatile int slmkEmptyMax = Prefs.DEF_SLMK_EMPTY_MAX;
     private volatile boolean slmkBlockSlotShrink = Prefs.DEF_SLMK_BLOCK_SLOT_SHRINK;
     private volatile boolean slmkBlockCamKillBoost = Prefs.DEF_SLMK_BLOCK_CAM_KILL_BOOST;
+    private volatile boolean vmLockWatermark = Prefs.DEF_VM_LOCK_WATERMARK;
+    private volatile int vmWatermarkScale = Prefs.DEF_VM_WATERMARK_SCALE;
+    private volatile boolean vmLockSwappiness = Prefs.DEF_VM_LOCK_SWAPPINESS;
+    private volatile int vmSwappiness = Prefs.DEF_VM_SWAPPINESS;
 
     private static boolean isSystemServerProcess(String processName) {
         return "system_server".equals(processName) || "android".equals(processName);
@@ -186,8 +190,9 @@ public class BellerophonModule extends XposedModule {
                         + ", retiredStale=" + cleaned);
             }
 
-            // 5. Re-apply live BGSlotManager limits safely
+            // 5. Re-apply live BGSlotManager limits & VM sysctls safely
             applyBgSlotLimitsNow(this.systemClassLoader);
+            applyVmSysctlsNow();
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "onHotReloaded: unexpected error, unhooking old handles to protect system_server", t);
             unhookAllSafely(oldHandles);
@@ -224,7 +229,9 @@ public class BellerophonModule extends XposedModule {
                         + " chimeraMode=" + chimeraMode
                         + " targetFreeMb=" + chimeraTargetFreeMb
                         + " protectedCount=" + chimeraProtectedCount
-                        + " slmkSlots=" + slmkCachedMax + "/" + slmkEmptyMax);
+                        + " slmkSlots=" + slmkCachedMax + "/" + slmkEmptyMax
+                        + " vmWatermark=" + vmLockWatermark + "(" + vmWatermarkScale + ")"
+                        + " vmSwappiness=" + vmLockSwappiness + "(" + vmSwappiness + ")");
                 if (this.systemClassLoader != null
                         && (key == null
                         || Prefs.KEY_MASTER_ENABLED.equals(key)
@@ -233,6 +240,14 @@ public class BellerophonModule extends XposedModule {
                         || Prefs.KEY_SLMK_EMPTY_MAX.equals(key)
                         || Prefs.KEY_SLMK_BLOCK_SLOT_SHRINK.equals(key))) {
                     applyBgSlotLimitsNow(this.systemClassLoader);
+                }
+                if (key == null
+                        || Prefs.KEY_MASTER_ENABLED.equals(key)
+                        || Prefs.KEY_VM_LOCK_WATERMARK.equals(key)
+                        || Prefs.KEY_VM_WATERMARK_SCALE.equals(key)
+                        || Prefs.KEY_VM_LOCK_SWAPPINESS.equals(key)
+                        || Prefs.KEY_VM_SWAPPINESS.equals(key)) {
+                    applyVmSysctlsNow();
                 }
             };
             sp.registerOnSharedPreferenceChangeListener(this.prefsListener);
@@ -275,6 +290,14 @@ public class BellerophonModule extends XposedModule {
                 Prefs.MIN_SLMK_EMPTY_MAX, Prefs.MAX_SLMK_EMPTY_MAX);
         this.slmkBlockSlotShrink = sp.getBoolean(Prefs.KEY_SLMK_BLOCK_SLOT_SHRINK, Prefs.DEF_SLMK_BLOCK_SLOT_SHRINK);
         this.slmkBlockCamKillBoost = sp.getBoolean(Prefs.KEY_SLMK_BLOCK_CAM_KILL_BOOST, Prefs.DEF_SLMK_BLOCK_CAM_KILL_BOOST);
+        this.vmLockWatermark = sp.getBoolean(Prefs.KEY_VM_LOCK_WATERMARK, Prefs.DEF_VM_LOCK_WATERMARK);
+        this.vmWatermarkScale = clamp(
+                sp.getInt(Prefs.KEY_VM_WATERMARK_SCALE, Prefs.DEF_VM_WATERMARK_SCALE),
+                Prefs.MIN_VM_WATERMARK_SCALE, Prefs.MAX_VM_WATERMARK_SCALE);
+        this.vmLockSwappiness = sp.getBoolean(Prefs.KEY_VM_LOCK_SWAPPINESS, Prefs.DEF_VM_LOCK_SWAPPINESS);
+        this.vmSwappiness = clamp(
+                sp.getInt(Prefs.KEY_VM_SWAPPINESS, Prefs.DEF_VM_SWAPPINESS),
+                Prefs.MIN_VM_SWAPPINESS, Prefs.MAX_VM_SWAPPINESS);
     }
 
     private static int clamp(int val, int min, int max) {
@@ -462,6 +485,80 @@ public class BellerophonModule extends XposedModule {
             log(Log.ERROR, TAG, "Failed to hook CameraKillModeManager", t);
         }
 
+        // 6. Kernel VM / CustomEFKManager (block dynamic watermark_scale_factor overrides)
+        try {
+            Class<?> efkClass = cl.loadClass("com.android.server.bgslotmanager.CustomEFKManager");
+
+            Method runDecEfk = efkClass.getDeclaredMethod("runDecEFKBoost", String.class);
+            hook(runDecEfk)
+                    .setId("vm_efk_dec_boost")
+                    .setExceptionMode(ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        if (masterEnabled && vmLockWatermark) {
+                            return null;
+                        }
+                        return chain.proceed();
+                    });
+            installedIds.add("vm_efk_dec_boost");
+
+            Method getCurWm = efkClass.getDeclaredMethod("getCurWatermarkFactorScale", int.class);
+            hook(getCurWm)
+                    .setId("vm_efk_get_watermark")
+                    .setExceptionMode(ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        if (masterEnabled && vmLockWatermark) {
+                            return null;
+                        }
+                        return chain.proceed();
+                    });
+            installedIds.add("vm_efk_get_watermark");
+
+            hookConditionalNoOp(efkClass, "restoreWatermarkScaleFactor", "vm_efk_restore_wm", installedIds,
+                    () -> masterEnabled && vmLockWatermark);
+            hookConditionalNoOp(efkClass, "setWatermarkScaleFactorDecreaseBoost", "vm_efk_dec_wm", installedIds,
+                    () -> masterEnabled && vmLockWatermark);
+
+            log(Log.INFO, TAG, "Hooked CustomEFKManager (watermark_scale_factor lock)");
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "Failed to hook CustomEFKManager", t);
+        }
+
+        // 7. Kernel VM / KillPolicyManager$SwappinessController (block dynamic swappiness overrides)
+        try {
+            Class<?> swapCtrlClass = cl.loadClass("com.android.server.am.KillPolicyManager$SwappinessController");
+            Method setSwapVal = swapCtrlClass.getDeclaredMethod("setValue", int.class);
+            hook(setSwapVal)
+                    .setId("vm_kpm_swappiness")
+                    .setExceptionMode(ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        if (masterEnabled && vmLockSwappiness) {
+                            return null;
+                        }
+                        return chain.proceed();
+                    });
+            installedIds.add("vm_kpm_swappiness");
+            log(Log.INFO, TAG, "Hooked KillPolicyManager$SwappinessController.setValue");
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "Failed to hook SwappinessController", t);
+        }
+
+        // 8. Apply locked VM sysctls once DynamicHiddenApp finishes post-boot init
+        try {
+            Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
+            Method postBoot = dhaClass.getDeclaredMethod("initDHAPostBoot");
+            hook(postBoot)
+                    .setId("vm_dha_post_boot")
+                    .setExceptionMode(ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Object res = chain.proceed();
+                        applyVmSysctlsNow();
+                        return res;
+                    });
+            installedIds.add("vm_dha_post_boot");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "Failed to hook DynamicHiddenApp.initDHAPostBoot", t);
+        }
+
         return installedIds;
     }
 
@@ -575,6 +672,29 @@ public class BellerophonModule extends XposedModule {
             log(Log.INFO, TAG, "Re-applied BGSlotManager limits live");
         } catch (Throwable t) {
             log(Log.WARN, TAG, "Could not live-apply BGSlotManager limits", t);
+        }
+    }
+
+    private void applyVmSysctlsNow() {
+        if (!this.masterEnabled) {
+            return;
+        }
+        if (this.vmLockWatermark) {
+            setSystemProperty("sys.sysctl.watermark_scale_factor", Integer.toString(this.vmWatermarkScale));
+        }
+        if (this.vmLockSwappiness) {
+            setSystemProperty("sys.sysctl.swappiness", Integer.toString(this.vmSwappiness));
+        }
+    }
+
+    private void setSystemProperty(String key, String value) {
+        try {
+            Class<?> spClass = Class.forName("android.os.SystemProperties");
+            Method setMethod = spClass.getDeclaredMethod("set", String.class, String.class);
+            setMethod.invoke(null, key, value);
+            log(Log.INFO, TAG, "Set " + key + "=" + value);
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "Failed to set " + key + "=" + value, t);
         }
     }
 }

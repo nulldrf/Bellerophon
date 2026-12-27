@@ -56,6 +56,23 @@ public final class Prefs {
     public static final String KEY_SLMK_BLOCK_CAM_KILL_BOOST = "slmk_block_cam_kill_boost";
     public static final boolean DEF_SLMK_BLOCK_CAM_KILL_BOOST = true;
 
+    // Kernel VM tuning (CustomEFKManager + KillPolicyManager$SwappinessController)
+    public static final String KEY_VM_LOCK_WATERMARK = "vm_lock_watermark";
+    public static final boolean DEF_VM_LOCK_WATERMARK = false;
+
+    public static final String KEY_VM_WATERMARK_SCALE = "vm_watermark_scale";
+    public static final int DEF_VM_WATERMARK_SCALE = 10;
+    public static final int MIN_VM_WATERMARK_SCALE = 10;
+    public static final int MAX_VM_WATERMARK_SCALE = 200;
+
+    public static final String KEY_VM_LOCK_SWAPPINESS = "vm_lock_swappiness";
+    public static final boolean DEF_VM_LOCK_SWAPPINESS = false;
+
+    public static final String KEY_VM_SWAPPINESS = "vm_swappiness";
+    public static final int DEF_VM_SWAPPINESS = 100;
+    public static final int MIN_VM_SWAPPINESS = 0;
+    public static final int MAX_VM_SWAPPINESS = 200;
+
     private Prefs() {
     }
 }

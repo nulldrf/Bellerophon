@@ -28,7 +28,9 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -92,6 +94,10 @@ private data class BellerophonUiState(
     val emptyMax: Int = Prefs.DEF_SLMK_EMPTY_MAX,
     val blockSlotShrink: Boolean = Prefs.DEF_SLMK_BLOCK_SLOT_SHRINK,
     val blockCamKillBoost: Boolean = Prefs.DEF_SLMK_BLOCK_CAM_KILL_BOOST,
+    val vmLockWatermark: Boolean = Prefs.DEF_VM_LOCK_WATERMARK,
+    val vmWatermarkScale: Int = Prefs.DEF_VM_WATERMARK_SCALE,
+    val vmLockSwappiness: Boolean = Prefs.DEF_VM_LOCK_SWAPPINESS,
+    val vmSwappiness: Int = Prefs.DEF_VM_SWAPPINESS,
 )
 
 private fun readState(sp: SharedPreferences): BellerophonUiState = BellerophonUiState(
@@ -106,6 +112,10 @@ private fun readState(sp: SharedPreferences): BellerophonUiState = BellerophonUi
     emptyMax = sp.getInt(Prefs.KEY_SLMK_EMPTY_MAX, Prefs.DEF_SLMK_EMPTY_MAX),
     blockSlotShrink = sp.getBoolean(Prefs.KEY_SLMK_BLOCK_SLOT_SHRINK, Prefs.DEF_SLMK_BLOCK_SLOT_SHRINK),
     blockCamKillBoost = sp.getBoolean(Prefs.KEY_SLMK_BLOCK_CAM_KILL_BOOST, Prefs.DEF_SLMK_BLOCK_CAM_KILL_BOOST),
+    vmLockWatermark = sp.getBoolean(Prefs.KEY_VM_LOCK_WATERMARK, Prefs.DEF_VM_LOCK_WATERMARK),
+    vmWatermarkScale = sp.getInt(Prefs.KEY_VM_WATERMARK_SCALE, Prefs.DEF_VM_WATERMARK_SCALE),
+    vmLockSwappiness = sp.getBoolean(Prefs.KEY_VM_LOCK_SWAPPINESS, Prefs.DEF_VM_LOCK_SWAPPINESS),
+    vmSwappiness = sp.getInt(Prefs.KEY_VM_SWAPPINESS, Prefs.DEF_VM_SWAPPINESS),
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -443,7 +453,89 @@ private fun BellerophonScreen() {
                 }
             }
 
-            // 5. Expressive Action Buttons (Hot Reload + Reset Defaults)
+            // 5. Kernel VM Tuning Group (Watermark Scale Factor & Swappiness)
+            item {
+                val showWm = state.vmLockWatermark
+                val showSwap = state.vmLockSwappiness
+                val totalItems = 2 + (if (showWm) 1 else 0) + (if (showSwap) 1 else 0)
+                var idx = 0
+
+                PreferenceGroup(heading = "Kernel VM Tuning") {
+                    SegmentedSwitchItem(
+                        title = "Lock Watermark Scale Factor",
+                        description = "Stop CustomEFKManager from dynamically overriding vm.watermark_scale_factor",
+                        icon = Icons.Rounded.WaterDrop,
+                        checked = state.vmLockWatermark,
+                        enabled = state.masterEnabled,
+                        index = idx++,
+                        count = totalItems,
+                        onCheckedChange = { checked ->
+                            update(
+                                transform = { copy(vmLockWatermark = checked) },
+                                write = { putBoolean(Prefs.KEY_VM_LOCK_WATERMARK, checked) },
+                            )
+                        },
+                    )
+
+                    if (showWm) {
+                        SegmentedSliderItem(
+                            title = "Watermark Scale Factor",
+                            description = "Sets sys.sysctl.watermark_scale_factor (Linux default: 10)",
+                            value = state.vmWatermarkScale,
+                            valueRange = Prefs.MIN_VM_WATERMARK_SCALE..Prefs.MAX_VM_WATERMARK_SCALE,
+                            step = 5,
+                            unitSuffix = "",
+                            enabled = state.masterEnabled,
+                            index = idx++,
+                            count = totalItems,
+                            onValueCommit = { v ->
+                                update(
+                                    transform = { copy(vmWatermarkScale = v) },
+                                    write = { putInt(Prefs.KEY_VM_WATERMARK_SCALE, v) },
+                                )
+                            },
+                        )
+                    }
+
+                    SegmentedSwitchItem(
+                        title = "Lock Swappiness",
+                        description = "Stop KillPolicyManager from dynamically overriding vm.swappiness",
+                        icon = Icons.Rounded.SwapHoriz,
+                        checked = state.vmLockSwappiness,
+                        enabled = state.masterEnabled,
+                        index = idx++,
+                        count = totalItems,
+                        onCheckedChange = { checked ->
+                            update(
+                                transform = { copy(vmLockSwappiness = checked) },
+                                write = { putBoolean(Prefs.KEY_VM_LOCK_SWAPPINESS, checked) },
+                            )
+                        },
+                    )
+
+                    if (showSwap) {
+                        SegmentedSliderItem(
+                            title = "Swappiness (vm.swappiness)",
+                            description = "Higher values favor zRAM swap over dropping cache (0–200)",
+                            value = state.vmSwappiness,
+                            valueRange = Prefs.MIN_VM_SWAPPINESS..Prefs.MAX_VM_SWAPPINESS,
+                            step = 10,
+                            unitSuffix = "",
+                            enabled = state.masterEnabled,
+                            index = idx,
+                            count = totalItems,
+                            onValueCommit = { v ->
+                                update(
+                                    transform = { copy(vmSwappiness = v) },
+                                    write = { putInt(Prefs.KEY_VM_SWAPPINESS, v) },
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 6. Expressive Action Buttons (Hot Reload + Reset Defaults)
             item {
                 ExpandAndShrink(visible = true) {
                     Row(
@@ -513,6 +605,10 @@ private fun BellerophonScreen() {
                                     .putInt(Prefs.KEY_SLMK_EMPTY_MAX, defaults.emptyMax)
                                     .putBoolean(Prefs.KEY_SLMK_BLOCK_SLOT_SHRINK, defaults.blockSlotShrink)
                                     .putBoolean(Prefs.KEY_SLMK_BLOCK_CAM_KILL_BOOST, defaults.blockCamKillBoost)
+                                    .putBoolean(Prefs.KEY_VM_LOCK_WATERMARK, defaults.vmLockWatermark)
+                                    .putInt(Prefs.KEY_VM_WATERMARK_SCALE, defaults.vmWatermarkScale)
+                                    .putBoolean(Prefs.KEY_VM_LOCK_SWAPPINESS, defaults.vmLockSwappiness)
+                                    .putInt(Prefs.KEY_VM_SWAPPINESS, defaults.vmSwappiness)
                                     .apply()
                                 Toast.makeText(context, "Defaults restored", Toast.LENGTH_SHORT).show()
                             },
