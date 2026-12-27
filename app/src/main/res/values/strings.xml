@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Bellerophon</string>
-    <string name="app_description">Slays aggressive Samsung Chimera kills, QuickReclaim, and Camera LMKD kill-boost, and raises SLMK/DHA cached &amp; empty slot limits (libxposed API 102 with hot reload).</string>
+    <string name="app_description">Slays or tames aggressive Samsung Chimera kills, QuickReclaim, and Camera LMKD kill-boost, and tunes SLMK slots, watermark scale factor, and swappiness.</string>
 </resources>
