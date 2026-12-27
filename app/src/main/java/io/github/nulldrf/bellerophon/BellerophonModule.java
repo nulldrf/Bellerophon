@@ -53,15 +53,10 @@ public class BellerophonModule extends XposedModule {
     private volatile boolean vmLockSwappiness = Prefs.DEF_VM_LOCK_SWAPPINESS;
     private volatile int vmSwappiness = Prefs.DEF_VM_SWAPPINESS;
 
-    private static boolean isSystemServerProcess(String processName) {
-        return "system_server".equals(processName) || "android".equals(processName);
-    }
-
     @Override
     public void onModuleLoaded(@NonNull ModuleLoadedParam param) {
-        String proc = param.getProcessName();
-        if (!isSystemServerProcess(proc)) {
-            log(Log.WARN, TAG, "Loaded in non-system_server process (" + proc + "); detaching");
+        if (!param.isSystemServer()) {
+            log(Log.WARN, TAG, "Loaded in non-system_server process (" + param.getProcessName() + "); detaching");
             try {
                 detach();
             } catch (Throwable ignored) {
@@ -69,7 +64,7 @@ public class BellerophonModule extends XposedModule {
             return;
         }
         this.inSystemServer = true;
-        log(Log.INFO, TAG, "Loaded in system_server (process=" + proc
+        log(Log.INFO, TAG, "Loaded in system_server (process=" + param.getProcessName()
                 + ", framework=" + getFrameworkName()
                 + ", api=" + getApiVersion() + ")");
         initRemotePrefs();
@@ -113,9 +108,8 @@ public class BellerophonModule extends XposedModule {
     public void onHotReloaded(@NonNull HotReloadedParam param) {
         List<HookHandle> oldHandles = param.getOldHookHandles();
         try {
-            String proc = param.getProcessName();
-            if (!isSystemServerProcess(proc)) {
-                log(Log.WARN, TAG, "onHotReloaded in non-system_server process (" + proc + "); cleaning up and detaching");
+            if (!param.isSystemServer()) {
+                log(Log.WARN, TAG, "onHotReloaded in non-system_server process (" + param.getProcessName() + "); cleaning up and detaching");
                 unhookAllSafely(oldHandles);
                 try {
                     detach();
