@@ -3,7 +3,7 @@
 Modern **libxposed API 102** Xposed module for Samsung One UI that slays or tames aggressive **Chimera** and **SLMK** background app killing while leaving native `lmkd` and kernel OOM intact.
 
 ## Features
-- **Simple Material You / Lawnchair-style Control UI**:
+- **Material 3 Expressive Control UI**:
   - **Master switch** to toggle all hooks live
   - **Chimera mode**: **Disable** completely, **Tame** (custom Target Free RAM in MB + custom Protected LRU process count), or **Stock**
   - **Chimera extra toggles**: Block **QuickReclaim** pre-kills (Camera / Big Games) & **Device-Idle (Doze)** kills

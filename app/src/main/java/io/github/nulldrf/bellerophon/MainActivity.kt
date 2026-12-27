@@ -57,10 +57,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.libxposed.service.XposedService
 import io.github.nulldrf.bellerophon.ui.BellerophonTheme
+import io.github.nulldrf.bellerophon.ui.ConnectedModeSelector
 import io.github.nulldrf.bellerophon.ui.ExpandAndShrink
 import io.github.nulldrf.bellerophon.ui.MainSwitchBanner
 import io.github.nulldrf.bellerophon.ui.PreferenceGroup
-import io.github.nulldrf.bellerophon.ui.SegmentedModeSelector
 import io.github.nulldrf.bellerophon.ui.SegmentedSliderItem
 import io.github.nulldrf.bellerophon.ui.SegmentedSwitchItem
 import io.github.nulldrf.bellerophon.ui.StatusBanner
@@ -261,7 +261,7 @@ private fun BellerophonScreen() {
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Spacer(modifier = Modifier.height(12.dp))
-                                SegmentedModeSelector(
+                                ConnectedModeSelector(
                                     options = listOf("Disable", "Tame", "Stock"),
                                     selectedIndex = state.chimeraMode.coerceIn(0, 2),
                                     enabled = state.masterEnabled,
