@@ -10,30 +10,31 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -50,6 +51,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,7 +96,8 @@ fun PreferenceGroup(
 }
 
 /**
- * Full-pill Material 3 Expressive MainSwitch banner (matching Lawnchair MainSwitchPreference).
+ * Lawnchair-style CircleShape Material 3 Expressive MainSwitch banner.
+ * Only this parent switch highlights its container when checked.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -102,59 +106,62 @@ fun MainSwitchBanner(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
-    val containerColor = if (checked) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    }
-    val contentColor = if (checked) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-
-    Surface(
-        onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.ToggleOn)
-            onCheckedChange(!checked)
-        },
-        shape = RoundedCornerShape(28.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-    ) {
-        Row(
+    Column(modifier = modifier.padding(horizontal = 16.dp)) {
+        SegmentedListItem(
+            onClick = {
+                val next = !checked
+                haptic.performHapticFeedback(
+                    if (next) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff
+                )
+                onCheckedChange(next)
+            },
+            selected = checked,
+            enabled = enabled,
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 18.dp),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            ExpressiveSwitch(
-                checked = checked,
-                onCheckedChange = {
-                    haptic.performHapticFeedback(
-                        if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff
-                    )
-                    onCheckedChange(it)
+                .defaultMinSize(minHeight = 72.dp)
+                .semantics {
+                    role = Role.Switch
+                    toggleableState = ToggleableState(checked)
                 },
-            )
-        }
+            shapes = ListItemDefaults.shapes().copy(
+                shape = CircleShape,
+                selectedShape = CircleShape,
+                pressedShape = CircleShape,
+                focusedShape = CircleShape,
+                hoveredShape = CircleShape,
+            ),
+            colors = ListItemDefaults.segmentedColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                selectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ),
+            contentPadding = PaddingValues(start = 28.dp, top = 16.dp, end = 20.dp, bottom = 16.dp),
+            content = {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            trailingContent = {
+                ExpressiveSwitch(
+                    checked = checked,
+                    onCheckedChange = null,
+                    enabled = enabled,
+                    modifier = Modifier.padding(start = 12.dp),
+                )
+            },
+        )
     }
 }
 
 /**
- * Status / Warning banner matching Lawnchair WarningPreference (standalone rounded large card).
+ * Status / Warning banner with vertically centered leading icon.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -170,6 +177,7 @@ fun StatusBanner(
     SegmentedListItem(
         onClick = {},
         enabled = false,
+        verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
@@ -216,7 +224,8 @@ fun StatusBanner(
 }
 
 /**
- * Material 3 Expressive segmented switch row with check/close thumb icon.
+ * Child switch row: keeps neutral surfaceContainer background (no card highlight)
+ * and vertically centers the leading icon with the title & description.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -233,15 +242,19 @@ fun SegmentedSwitchItem(
 ) {
     val haptic = LocalHapticFeedback.current
     SegmentedListItem(
-        checked = checked,
-        onCheckedChange = { newVal ->
+        onClick = {
+            val next = !checked
             haptic.performHapticFeedback(
-                if (newVal) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff
+                if (next) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff
             )
-            onCheckedChange(newVal)
+            onCheckedChange(next)
         },
         enabled = enabled,
-        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.semantics {
+            role = Role.Switch
+            toggleableState = ToggleableState(checked)
+        },
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -254,6 +267,7 @@ fun SegmentedSwitchItem(
                 Icon(
                     imageVector = it,
                     contentDescription = null,
+                    modifier = Modifier.size(24.dp),
                     tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -305,6 +319,7 @@ fun SegmentedSliderItem(
     SegmentedListItem(
         onClick = {},
         enabled = enabled,
+        verticalAlignment = Alignment.CenterVertically,
         modifier = modifier,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
@@ -366,11 +381,10 @@ fun SegmentedSliderItem(
 }
 
 /**
- * Material 3 Expressive ConnectedButtonGroup (matching Lawnchair ConnectedButtonGroup).
+ * Material 3 SingleChoiceSegmentedButtonRow for Operating Mode selection.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ConnectedModeSelector(
+fun SegmentedModeSelector(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
@@ -378,41 +392,29 @@ fun ConnectedModeSelector(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
-    Row(
+    SingleChoiceSegmentedButtonRow(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
     ) {
         options.forEachIndexed { index, label ->
             val isSelected = selectedIndex == index
-            ToggleButton(
-                checked = isSelected,
+            SegmentedButton(
+                selected = isSelected,
                 enabled = enabled,
-                onCheckedChange = {
+                onClick = {
                     if (!isSelected) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSelect(index)
                     }
                 },
-                colors = ToggleButtonDefaults.colors(),
-                shapes = when (index) {
-                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                label = {
+                    Text(
+                        text = label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .semantics { role = Role.RadioButton },
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            )
         }
     }
 }
@@ -429,6 +431,9 @@ fun ExpressiveSwitch(
         onCheckedChange = onCheckedChange,
         enabled = enabled,
         modifier = modifier,
+        colors = SwitchDefaults.colors(
+            checkedIconColor = MaterialTheme.colorScheme.primary,
+        ),
         thumbContent = {
             Icon(
                 imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
