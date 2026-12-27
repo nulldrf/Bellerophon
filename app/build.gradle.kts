@@ -14,7 +14,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.nulldrf.bellerophon"
-        minSdk = 29
+        minSdk = 30
         targetSdk = 37
         versionCode = 4
         versionName = "1.2.0"
