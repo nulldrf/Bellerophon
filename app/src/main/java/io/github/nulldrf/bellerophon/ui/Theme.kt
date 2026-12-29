@@ -27,13 +27,14 @@ fun BellerophonTheme(
 ) {
     val context = LocalContext.current
     val colorScheme = when {
-        // Samsung One UI 6 (Android 14 / API 34) updates system_accent1..3 / system_neutral1..2
-        // when Color Palette changes, but leaves Android 14's semantic system_primary_* tokens
-        // stuck at default blue. Build the M3 scheme directly from the tonal palette on One UI 6.
-        Build.VERSION.SDK_INT == Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        // Samsung One UI (6/7/8+, Android 14+) and Good Lock Theme Park update the standard
+        // system_accent1..3 / system_neutral1..2 tonal resources, while API 34+ semantic
+        // system_primary_* tokens can remain stuck at default blue. Build the M3 scheme
+        // directly from the tonal palette on all Samsung Android 14+ devices.
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             Build.MANUFACTURER.equals("samsung", ignoreCase = true) -> {
-            if (darkTheme) samsungA14DynamicDarkColorScheme(context)
-            else samsungA14DynamicLightColorScheme(context)
+            if (darkTheme) samsungDynamicDarkColorScheme(context)
+            else samsungDynamicLightColorScheme(context)
         }
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -53,7 +54,7 @@ fun BellerophonTheme(
 private fun Context.sysColor(@ColorRes id: Int): Color = Color(getColor(id))
 
 @RequiresApi(Build.VERSION_CODES.S)
-private fun samsungA14DynamicLightColorScheme(context: Context): ColorScheme {
+private fun samsungDynamicLightColorScheme(context: Context): ColorScheme {
     val n0 = context.sysColor(android.R.color.system_neutral1_0)
     val n10 = context.sysColor(android.R.color.system_neutral1_10)
     val n50 = context.sysColor(android.R.color.system_neutral1_50)
@@ -106,7 +107,7 @@ private fun samsungA14DynamicLightColorScheme(context: Context): ColorScheme {
 }
 
 @RequiresApi(Build.VERSION_CODES.S)
-private fun samsungA14DynamicDarkColorScheme(context: Context): ColorScheme {
+private fun samsungDynamicDarkColorScheme(context: Context): ColorScheme {
     val n100 = context.sysColor(android.R.color.system_neutral1_100)
     val n700 = context.sysColor(android.R.color.system_neutral1_700)
     val n800 = context.sysColor(android.R.color.system_neutral1_800)
