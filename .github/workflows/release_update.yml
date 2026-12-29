@@ -17,9 +17,14 @@ on:
         required: true
         default: false
       releaseName:
-        description: Release name (e.g. Bellerophon v1.2.0)
+        description: Release name (e.g. Bellerophon v1.3.0)
         type: string
         required: true
+      publishToXposedRepo:
+        description: Also mirror release & README to Xposed-Modules-Repo
+        type: boolean
+        required: true
+        default: true
 
 jobs:
   build-release-apk:
@@ -82,3 +87,64 @@ jobs:
           files: |
             artifacts/release-apk/*.apk
           name: ${{ github.event.inputs.releaseName }}
+
+  publish-xposed-repo:
+    runs-on: ubuntu-latest
+    needs: build-release-apk
+    if: ${{ github.event.inputs.publishToXposedRepo == true }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check XPOSED_REPO_TOKEN
+        id: check-token
+        env:
+          TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "XPOSED_REPO_TOKEN secret is not set; skipping Xposed-Modules-Repo mirror."
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download artifact
+        if: steps.check-token.outputs.has_token == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: Release APK
+          path: artifacts/release-apk
+      - name: Extract versionCode & versionName
+        if: steps.check-token.outputs.has_token == 'true'
+        id: version
+        run: |
+          CODE=$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
+          NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=${CODE}-${NAME}" >> "$GITHUB_OUTPUT"
+      - name: Sync README.md to Xposed-Modules-Repo
+        if: steps.check-token.outputs.has_token == 'true'
+        env:
+          XPOSED_REPO_TOKEN: ${{ secrets.XPOSED_REPO_TOKEN }}
+        run: |
+          git clone "https://x-access-token:${XPOSED_REPO_TOKEN}@github.com/Xposed-Modules-Repo/io.github.nulldrf.bellerophon.git" xposed-repo
+          cp README.md xposed-repo/README.md
+          cd xposed-repo
+          if ! git diff --quiet README.md; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md
+            git commit -m "Sync README.md for v${{ steps.version.outputs.name }}"
+            git push origin main
+          fi
+      - name: Publish release to Xposed-Modules-Repo
+        if: steps.check-token.outputs.has_token == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          repository: Xposed-Modules-Repo/io.github.nulldrf.bellerophon
+          token: ${{ secrets.XPOSED_REPO_TOKEN }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.name }}
+          prerelease: ${{ github.event.inputs.prerelease }}
+          draft: false
+          body_path: ${{ github.workspace }}/GITHUB_CHANGELOG.md
+          files: |
+            artifacts/release-apk/*.apk
