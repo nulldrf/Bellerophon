@@ -28,7 +28,9 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Button
@@ -66,6 +68,7 @@ import io.github.nulldrf.bellerophon.ui.PreferenceGroup
 import io.github.nulldrf.bellerophon.ui.SegmentedSliderItem
 import io.github.nulldrf.bellerophon.ui.SegmentedSwitchItem
 import io.github.nulldrf.bellerophon.ui.StatusBanner
+import java.util.Locale
 
 /**
  * Pure Material 3 Expressive control UI for Bellerophon.
@@ -98,6 +101,10 @@ private data class BellerophonUiState(
     val vmWatermarkScale: Int = Prefs.DEF_VM_WATERMARK_SCALE,
     val vmLockSwappiness: Boolean = Prefs.DEF_VM_LOCK_SWAPPINESS,
     val vmSwappiness: Int = Prefs.DEF_VM_SWAPPINESS,
+    val lmkdBgKeeping: Boolean = Prefs.DEF_LMKD_BG_KEEPING,
+    val lmkdDisableCmaSub: Boolean = Prefs.DEF_LMKD_DISABLE_CMA_SUB,
+    val lmkdTuneFreelimit: Boolean = Prefs.DEF_LMKD_TUNE_FREELIMIT,
+    val lmkdFreelimitVal: Int = Prefs.DEF_LMKD_FREELIMIT_VAL,
 )
 
 private fun readState(sp: SharedPreferences): BellerophonUiState = BellerophonUiState(
@@ -116,6 +123,10 @@ private fun readState(sp: SharedPreferences): BellerophonUiState = BellerophonUi
     vmWatermarkScale = sp.getInt(Prefs.KEY_VM_WATERMARK_SCALE, Prefs.DEF_VM_WATERMARK_SCALE),
     vmLockSwappiness = sp.getBoolean(Prefs.KEY_VM_LOCK_SWAPPINESS, Prefs.DEF_VM_LOCK_SWAPPINESS),
     vmSwappiness = sp.getInt(Prefs.KEY_VM_SWAPPINESS, Prefs.DEF_VM_SWAPPINESS),
+    lmkdBgKeeping = sp.getBoolean(Prefs.KEY_LMKD_BG_KEEPING, Prefs.DEF_LMKD_BG_KEEPING),
+    lmkdDisableCmaSub = sp.getBoolean(Prefs.KEY_LMKD_DISABLE_CMA_SUB, Prefs.DEF_LMKD_DISABLE_CMA_SUB),
+    lmkdTuneFreelimit = sp.getBoolean(Prefs.KEY_LMKD_TUNE_FREELIMIT, Prefs.DEF_LMKD_TUNE_FREELIMIT),
+    lmkdFreelimitVal = sp.getInt(Prefs.KEY_LMKD_FREELIMIT_VAL, Prefs.DEF_LMKD_FREELIMIT_VAL),
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -535,7 +546,88 @@ private fun BellerophonScreen() {
                 }
             }
 
-            // 6. Expressive Action Buttons (Hot Reload + Reset Defaults)
+            // 6. Native LMKD Tuning (live socket parameters via ProcessList.setLmkdParameter — off by default)
+            item {
+                val showFreelimit = state.lmkdTuneFreelimit
+                val totalItems = 3 + (if (showFreelimit) 1 else 0)
+                var idx = 0
+
+                PreferenceGroup(
+                    heading = "Native LMKD",
+                    description = "Optional live overrides for Samsung's /system/bin/lmkd daemon (off by default)",
+                ) {
+                    SegmentedSwitchItem(
+                        title = "Background Keeping Policy",
+                        description = "Relaxes medium-pressure background kills while keeping critical OOM protection (One UI 5+)",
+                        icon = Icons.Rounded.Shield,
+                        checked = state.lmkdBgKeeping,
+                        enabled = state.masterEnabled,
+                        index = idx++,
+                        count = totalItems,
+                        onCheckedChange = { checked ->
+                            update(
+                                transform = { copy(lmkdBgKeeping = checked) },
+                                write = { putBoolean(Prefs.KEY_LMKD_BG_KEEPING, checked) },
+                            )
+                        },
+                    )
+
+                    SegmentedSwitchItem(
+                        title = "Include CMA/Rbin in Free RAM",
+                        description = "Stop lmkd from subtracting Samsung CMA/Rbin reserved pages from available free memory",
+                        icon = Icons.Rounded.Memory,
+                        checked = state.lmkdDisableCmaSub,
+                        enabled = state.masterEnabled,
+                        index = idx++,
+                        count = totalItems,
+                        onCheckedChange = { checked ->
+                            update(
+                                transform = { copy(lmkdDisableCmaSub = checked) },
+                                write = { putBoolean(Prefs.KEY_LMKD_DISABLE_CMA_SUB, checked) },
+                            )
+                        },
+                    )
+
+                    SegmentedSwitchItem(
+                        title = "Custom Free-Limit Scale",
+                        description = "Override Samsung's free-RAM watermark multiplier (stock: 1.1x–1.2x)",
+                        icon = Icons.Rounded.Tune,
+                        checked = state.lmkdTuneFreelimit,
+                        enabled = state.masterEnabled,
+                        index = idx++,
+                        count = totalItems,
+                        onCheckedChange = { checked ->
+                            update(
+                                transform = { copy(lmkdTuneFreelimit = checked) },
+                                write = { putBoolean(Prefs.KEY_LMKD_TUNE_FREELIMIT, checked) },
+                            )
+                        },
+                    )
+
+                    if (showFreelimit) {
+                        SegmentedSliderItem(
+                            title = "Free-Limit Multiplier",
+                            description = "Lower values let RAM fill further before lmkd kills (1.0x = standard watermark)",
+                            value = state.lmkdFreelimitVal,
+                            valueRange = Prefs.MIN_LMKD_FREELIMIT_VAL..Prefs.MAX_LMKD_FREELIMIT_VAL,
+                            step = 1,
+                            unitSuffix = "",
+                            enabled = state.masterEnabled,
+                            index = idx,
+                            count = totalItems,
+                            valueFormatter = { v -> String.format(Locale.US, "%.1fx", v / 10.0) },
+                            onValueCommit = { v ->
+                                update(
+                                    transform = { copy(lmkdFreelimitVal = v) },
+                                    write = { putInt(Prefs.KEY_LMKD_FREELIMIT_VAL, v) },
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 7. Expressive Action Buttons (Hot Reload + Reset Defaults)
             item {
                 ExpandAndShrink(visible = true) {
                     Row(
@@ -609,6 +701,10 @@ private fun BellerophonScreen() {
                                     .putInt(Prefs.KEY_VM_WATERMARK_SCALE, defaults.vmWatermarkScale)
                                     .putBoolean(Prefs.KEY_VM_LOCK_SWAPPINESS, defaults.vmLockSwappiness)
                                     .putInt(Prefs.KEY_VM_SWAPPINESS, defaults.vmSwappiness)
+                                    .putBoolean(Prefs.KEY_LMKD_BG_KEEPING, defaults.lmkdBgKeeping)
+                                    .putBoolean(Prefs.KEY_LMKD_DISABLE_CMA_SUB, defaults.lmkdDisableCmaSub)
+                                    .putBoolean(Prefs.KEY_LMKD_TUNE_FREELIMIT, defaults.lmkdTuneFreelimit)
+                                    .putInt(Prefs.KEY_LMKD_FREELIMIT_VAL, defaults.lmkdFreelimitVal)
                                     .apply()
                                 Toast.makeText(context, "Defaults restored", Toast.LENGTH_SHORT).show()
                             },

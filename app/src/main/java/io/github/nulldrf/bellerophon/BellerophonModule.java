@@ -58,10 +58,21 @@ public class BellerophonModule extends XposedModule {
     private volatile int slmkEmptyMax = Prefs.DEF_SLMK_EMPTY_MAX;
     private volatile boolean slmkBlockSlotShrink = Prefs.DEF_SLMK_BLOCK_SLOT_SHRINK;
     private volatile boolean slmkBlockCamKillBoost = Prefs.DEF_SLMK_BLOCK_CAM_KILL_BOOST;
+    // Samsung ProcessList.setLmkdParameter wire IDs (frozen across Android 11-16 / One UI 3-8)
+    private static final int LMK_PARAM_ENABLE_CMARBINFREE_SUB = 11;
+    private static final int LMK_PARAM_FREELIMIT_VAL = 14;
+    private static final int LMK_PARAM_SET_BG_KEEPING = 19;
+
+    private volatile boolean lmkdParamsTouched = false;
+
     private volatile boolean vmLockWatermark = Prefs.DEF_VM_LOCK_WATERMARK;
     private volatile int vmWatermarkScale = Prefs.DEF_VM_WATERMARK_SCALE;
     private volatile boolean vmLockSwappiness = Prefs.DEF_VM_LOCK_SWAPPINESS;
     private volatile int vmSwappiness = Prefs.DEF_VM_SWAPPINESS;
+    private volatile boolean lmkdBgKeeping = Prefs.DEF_LMKD_BG_KEEPING;
+    private volatile boolean lmkdDisableCmaSub = Prefs.DEF_LMKD_DISABLE_CMA_SUB;
+    private volatile boolean lmkdTuneFreelimit = Prefs.DEF_LMKD_TUNE_FREELIMIT;
+    private volatile int lmkdFreelimitVal = Prefs.DEF_LMKD_FREELIMIT_VAL;
 
     @Override
     public void onModuleLoaded(@NonNull ModuleLoadedParam param) {
@@ -210,10 +221,11 @@ public class BellerophonModule extends XposedModule {
                         + ", retiredStale=" + cleaned);
             }
 
-            // 5. Re-apply live BGSlotManager limits, ChimeraStrategy fields (A15), & VM sysctls safely
+            // 5. Re-apply live BGSlotManager limits, ChimeraStrategy fields (A15/16), VM sysctls & Native LMKD
             applyBgSlotLimitsNow(this.systemClassLoader);
             applyChimeraStrategyFieldsNow();
             applyVmSysctlsNow(this.systemClassLoader);
+            applyLmkdParamsNow(this.systemClassLoader);
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "onHotReloaded: unexpected error, unhooking old handles to protect system_server", t);
             unhookAllSafely(oldHandles);
@@ -277,6 +289,15 @@ public class BellerophonModule extends XposedModule {
                         || Prefs.KEY_VM_SWAPPINESS.equals(key)) {
                     applyVmSysctlsNow(this.systemClassLoader);
                 }
+                if (this.systemClassLoader != null
+                        && (key == null
+                        || Prefs.KEY_MASTER_ENABLED.equals(key)
+                        || Prefs.KEY_LMKD_BG_KEEPING.equals(key)
+                        || Prefs.KEY_LMKD_DISABLE_CMA_SUB.equals(key)
+                        || Prefs.KEY_LMKD_TUNE_FREELIMIT.equals(key)
+                        || Prefs.KEY_LMKD_FREELIMIT_VAL.equals(key))) {
+                    applyLmkdParamsNow(this.systemClassLoader);
+                }
             };
             sp.registerOnSharedPreferenceChangeListener(this.prefsListener);
         } catch (Throwable t) {
@@ -326,6 +347,12 @@ public class BellerophonModule extends XposedModule {
         this.vmSwappiness = clamp(
                 sp.getInt(Prefs.KEY_VM_SWAPPINESS, Prefs.DEF_VM_SWAPPINESS),
                 Prefs.MIN_VM_SWAPPINESS, Prefs.MAX_VM_SWAPPINESS);
+        this.lmkdBgKeeping = sp.getBoolean(Prefs.KEY_LMKD_BG_KEEPING, Prefs.DEF_LMKD_BG_KEEPING);
+        this.lmkdDisableCmaSub = sp.getBoolean(Prefs.KEY_LMKD_DISABLE_CMA_SUB, Prefs.DEF_LMKD_DISABLE_CMA_SUB);
+        this.lmkdTuneFreelimit = sp.getBoolean(Prefs.KEY_LMKD_TUNE_FREELIMIT, Prefs.DEF_LMKD_TUNE_FREELIMIT);
+        this.lmkdFreelimitVal = clamp(
+                sp.getInt(Prefs.KEY_LMKD_FREELIMIT_VAL, Prefs.DEF_LMKD_FREELIMIT_VAL),
+                Prefs.MIN_LMKD_FREELIMIT_VAL, Prefs.MAX_LMKD_FREELIMIT_VAL);
     }
 
     private static int clamp(int val, int min, int max) {
@@ -840,7 +867,7 @@ public class BellerophonModule extends XposedModule {
             }
         }
 
-        // 8. Apply locked VM sysctls once boot init finishes
+        // 8. Apply locked VM sysctls & opt-in Native LMKD params once boot init finishes
         boolean hookedPostBoot = false;
         try {
             Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
@@ -851,6 +878,7 @@ public class BellerophonModule extends XposedModule {
                     .intercept(chain -> {
                         Object res = chain.proceed();
                         applyVmSysctlsNow(cl);
+                        applyLmkdParamsNow(cl);
                         return res;
                     });
             installedIds.add("vm_dha_post_boot");
@@ -871,10 +899,11 @@ public class BellerophonModule extends XposedModule {
                         .intercept(chain -> {
                             Object res = chain.proceed();
                             applyVmSysctlsNow(cl);
+                            applyLmkdParamsNow(cl);
                             return res;
                         });
                 installedIds.add("vm_ams_finish_booting");
-                log(Log.INFO, TAG, "Hooked ActivityManagerService.finishBooting (post-boot VM lock)");
+                log(Log.INFO, TAG, "Hooked ActivityManagerService.finishBooting (post-boot VM/LMKD lock)");
             } catch (Throwable t) {
                 log(Log.WARN, TAG, "Failed to hook ActivityManagerService.finishBooting", t);
             }
@@ -1226,6 +1255,53 @@ public class BellerophonModule extends XposedModule {
             log(Log.INFO, TAG, "Set " + key + "=" + value);
         } catch (Throwable t) {
             log(Log.WARN, TAG, "Failed to set " + key + "=" + value, t);
+        }
+    }
+
+    private void applyLmkdParamsNow(ClassLoader cl) {
+        if (cl == null) {
+            return;
+        }
+        boolean anyActive = this.masterEnabled
+                && (this.lmkdBgKeeping || this.lmkdDisableCmaSub || this.lmkdTuneFreelimit);
+        if (!anyActive && !this.lmkdParamsTouched) {
+            return;
+        }
+        try {
+            Class<?> plClass = cl.loadClass("com.android.server.am.ProcessList");
+            Method setParam = plClass.getDeclaredMethod("setLmkdParameter", int.class, int.class);
+            setParam.setAccessible(true);
+
+            int stockFreelimit = 11;
+            boolean stockCmaSub = true;
+            try {
+                Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
+                Field fFree = dhaClass.getDeclaredField("LMK_FREELIMIT_VAL");
+                fFree.setAccessible(true);
+                stockFreelimit = fFree.getInt(null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
+                Field fCma = dhaClass.getDeclaredField("LMK_ENABLE_CMARBINFREE_SUB");
+                fCma.setAccessible(true);
+                stockCmaSub = fCma.getBoolean(null);
+            } catch (Throwable ignored) {
+            }
+
+            int bgKeepVal = (this.masterEnabled && this.lmkdBgKeeping) ? 1 : 0;
+            int cmaSubVal = (this.masterEnabled && this.lmkdDisableCmaSub) ? 0 : (stockCmaSub ? 1 : 0);
+            int freelimitVal = (this.masterEnabled && this.lmkdTuneFreelimit) ? this.lmkdFreelimitVal : stockFreelimit;
+
+            setParam.invoke(null, LMK_PARAM_SET_BG_KEEPING, bgKeepVal);
+            setParam.invoke(null, LMK_PARAM_ENABLE_CMARBINFREE_SUB, cmaSubVal);
+            setParam.invoke(null, LMK_PARAM_FREELIMIT_VAL, freelimitVal);
+            this.lmkdParamsTouched = anyActive;
+
+            log(Log.INFO, TAG, "Applied Native LMKD params (bgKeeping=" + bgKeepVal
+                    + ", cmaRbinSub=" + cmaSubVal + ", freelimitVal=" + freelimitVal + ")");
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "Could not apply Native LMKD parameters", t);
         }
     }
 }

@@ -312,6 +312,7 @@ fun SegmentedSliderItem(
     count: Int,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    valueFormatter: (Int) -> String = { "$it$unitSuffix" },
 ) {
     var sliderPos by remember(value) { mutableFloatStateOf(value.toFloat()) }
     val displayValue = ((sliderPos - valueRange.first) / step).roundToInt() * step + valueRange.first
@@ -347,7 +348,7 @@ fun SegmentedSliderItem(
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     ) {
                         Text(
-                            text = "$displayValue$unitSuffix",
+                            text = valueFormatter(displayValue),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

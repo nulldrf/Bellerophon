@@ -73,6 +73,21 @@ public final class Prefs {
     public static final int MIN_VM_SWAPPINESS = 0;
     public static final int MAX_VM_SWAPPINESS = 200;
 
+    // Native LMKD tuning via ProcessList.setLmkdParameter (opt-in, off by default)
+    public static final String KEY_LMKD_BG_KEEPING = "lmkd_bg_keeping";
+    public static final boolean DEF_LMKD_BG_KEEPING = false;
+
+    public static final String KEY_LMKD_DISABLE_CMA_SUB = "lmkd_disable_cma_sub";
+    public static final boolean DEF_LMKD_DISABLE_CMA_SUB = false;
+
+    public static final String KEY_LMKD_TUNE_FREELIMIT = "lmkd_tune_freelimit";
+    public static final boolean DEF_LMKD_TUNE_FREELIMIT = false;
+
+    public static final String KEY_LMKD_FREELIMIT_VAL = "lmkd_freelimit_val";
+    public static final int DEF_LMKD_FREELIMIT_VAL = 10;
+    public static final int MIN_LMKD_FREELIMIT_VAL = 6;
+    public static final int MAX_LMKD_FREELIMIT_VAL = 15;
+
     private Prefs() {
     }
 }
