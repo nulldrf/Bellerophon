@@ -39,7 +39,8 @@ public class BellerophonModule extends XposedModule {
     private volatile int stockCachedMax = -1;
     private volatile int stockEmptyMax = -1;
 
-    // Preserved ChimeraStrategy instance & stock fields for Android 15 (One UI 7 R8-inlined getters)
+    // Preserved ChimeraStrategy instance & stock fields for Android 15/16 (One UI 7/8 R8-inlined getters)
+    private volatile boolean useStrategyFieldFallback = false;
     private volatile Object chimeraStrategyInstance;
     private volatile long stockMemFreeTarget = -1L;
     private volatile int stockProtectedHome = -1;
@@ -796,6 +797,9 @@ public class BellerophonModule extends XposedModule {
                     .setId(id)
                     .setExceptionMode(ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
+                        if (this.useStrategyFieldFallback && this.chimeraStrategyInstance == null && chain.getThisObject() != null) {
+                            captureStrategyFromPolicyHandler(chain.getThisObject());
+                        }
                         if (masterEnabled && chimeraMode == Prefs.MODE_CHIMERA_DISABLE) {
                             return 0;
                         }
@@ -850,14 +854,18 @@ public class BellerophonModule extends XposedModule {
                         });
                 installedIds.add("chimera_protected_lmkd");
 
+                this.useStrategyFieldFallback = false;
                 log(Log.INFO, TAG, "Hooked ChimeraStrategy (Tame mode targetFree & protectedCount)");
                 return;
             } catch (NoSuchMethodException ignored) {
             }
 
-            // Android 15 (One UI 7): getters were R8-inlined; callers read fields directly.
-            // Hook constructor to capture the ChimeraStrategy instance and mutate fields live.
-            Constructor<?>[] ctors = strategyClass.getDeclaredConstructors();
+            // Android 15 (One UI 7) & Android 16 (One UI 8): ChimeraStrategy getters (and on A16
+            // even ChimeraStrategy.<init>) are R8-inlined; callers read fields directly.
+            // Hook PolicyHandler.<init> to capture PolicyHandler.mChimeraStrategy on both A15 & A16.
+            this.useStrategyFieldFallback = true;
+            Class<?> policyHandlerClass = cl.loadClass("com.android.server.chimera.PolicyHandler");
+            Constructor<?>[] ctors = policyHandlerClass.getDeclaredConstructors();
             if (ctors.length > 0) {
                 hook(ctors[0])
                         .setId("chimera_strategy_ctor")
@@ -866,17 +874,44 @@ public class BellerophonModule extends XposedModule {
                             Object res = chain.proceed();
                             Object self = chain.getThisObject();
                             if (self != null) {
-                                this.chimeraStrategyInstance = self;
-                                captureStockChimeraStrategyFields(self);
-                                applyChimeraStrategyFieldsNow();
+                                captureStrategyFromPolicyHandler(self);
                             }
                             return res;
                         });
                 installedIds.add("chimera_strategy_ctor");
-                log(Log.INFO, TAG, "Hooked ChimeraStrategy.<init> (One UI 7 field-based Tame mode)");
+                log(Log.INFO, TAG, "Hooked PolicyHandler.<init> (One UI 7/8 field-based Tame mode)");
             }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "Failed to hook ChimeraStrategy", t);
+        }
+    }
+
+    private void captureStrategyFromPolicyHandler(Object policyHandler) {
+        if (policyHandler == null || this.chimeraStrategyInstance != null) {
+            return;
+        }
+        try {
+            Class<?> cls = policyHandler.getClass();
+            Field strategyField = null;
+            while (cls != null && strategyField == null) {
+                try {
+                    strategyField = cls.getDeclaredField("mChimeraStrategy");
+                } catch (NoSuchFieldException ignored) {
+                    cls = cls.getSuperclass();
+                }
+            }
+            if (strategyField == null) {
+                return;
+            }
+            strategyField.setAccessible(true);
+            Object strategy = strategyField.get(policyHandler);
+            if (strategy != null) {
+                this.chimeraStrategyInstance = strategy;
+                captureStockChimeraStrategyFields(strategy);
+                applyChimeraStrategyFieldsNow();
+            }
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "Could not capture mChimeraStrategy from PolicyHandler", t);
         }
     }
 
