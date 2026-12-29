@@ -554,7 +554,6 @@ private fun BellerophonScreen() {
 
                 PreferenceGroup(
                     heading = "Native LMKD",
-                    description = "Optional live overrides for Samsung's /system/bin/lmkd daemon (off by default)",
                 ) {
                     SegmentedSwitchItem(
                         title = "Background Keeping Policy",
