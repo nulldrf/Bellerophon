@@ -91,7 +91,7 @@ jobs:
   publish-xposed-repo:
     runs-on: ubuntu-latest
     needs: build-release-apk
-    if: ${{ github.event.inputs.publishToXposedRepo == true }}
+    if: ${{ inputs.publishToXposedRepo }}
     steps:
       - uses: actions/checkout@v7
       - name: Check XPOSED_REPO_TOKEN
