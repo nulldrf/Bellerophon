@@ -27,11 +27,10 @@ fun BellerophonTheme(
 ) {
     val context = LocalContext.current
     val colorScheme = when {
-        // Samsung One UI (6/7/8+, Android 14+) and Good Lock Theme Park update the standard
-        // system_accent1..3 / system_neutral1..2 tonal resources, while API 34+ semantic
-        // system_primary_* tokens can remain stuck at default blue. Build the M3 scheme
-        // directly from the tonal palette on all Samsung Android 14+ devices.
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        // On Samsung One UI (Android 12+), build the M3 scheme directly from system_accent1..3
+        // and system_neutral1..2 with subtle palette-tinted surfaces (Samsung's system_neutral1
+        // is pure achromatic black/white and API 34+ system_primary_* can stay stuck at blue).
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             Build.MANUFACTURER.equals("samsung", ignoreCase = true) -> {
             if (darkTheme) samsungDynamicDarkColorScheme(context)
             else samsungDynamicLightColorScheme(context)
@@ -39,6 +38,7 @@ fun BellerophonTheme(
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
+        // Android 11 (API 30): default Material 3 Expressive scheme
         darkTheme -> darkColorScheme()
         else -> expressiveLightColorScheme()
     }
@@ -55,6 +55,8 @@ private fun Context.sysColor(@ColorRes id: Int): Color = Color(getColor(id))
 
 @RequiresApi(Build.VERSION_CODES.S)
 private fun samsungDynamicLightColorScheme(context: Context): ColorScheme {
+    val a100 = context.sysColor(android.R.color.system_accent1_100)
+
     val n0 = context.sysColor(android.R.color.system_neutral1_0)
     val n10 = context.sysColor(android.R.color.system_neutral1_10)
     val n50 = context.sysColor(android.R.color.system_neutral1_50)
@@ -69,11 +71,11 @@ private fun samsungDynamicLightColorScheme(context: Context): ColorScheme {
     val nv500 = context.sysColor(android.R.color.system_neutral2_500)
     val nv700 = context.sysColor(android.R.color.system_neutral2_700)
 
-    val surfaceTone = lerp(n10, n50, 0.2f)
+    val surfaceTone = lerp(lerp(n10, n50, 0.25f), a100, 0.12f)
     return lightColorScheme(
         primary = context.sysColor(android.R.color.system_accent1_600),
         onPrimary = context.sysColor(android.R.color.system_accent1_0),
-        primaryContainer = context.sysColor(android.R.color.system_accent1_100),
+        primaryContainer = a100,
         onPrimaryContainer = context.sysColor(android.R.color.system_accent1_900),
         inversePrimary = context.sysColor(android.R.color.system_accent1_200),
         secondary = context.sysColor(android.R.color.system_accent2_600),
@@ -97,17 +99,20 @@ private fun samsungDynamicLightColorScheme(context: Context): ColorScheme {
         outlineVariant = nv200,
         scrim = n1000,
         surfaceBright = surfaceTone,
-        surfaceDim = lerp(n100, n200, 0.3f),
+        surfaceDim = lerp(lerp(n100, n200, 0.3f), a100, 0.18f),
         surfaceContainerLowest = n0,
-        surfaceContainerLow = lerp(n50, n10, 0.25f),
-        surfaceContainer = lerp(n100, n50, 0.8f),
-        surfaceContainerHigh = lerp(n100, n50, 0.4f),
-        surfaceContainerHighest = n100,
+        surfaceContainerLow = lerp(lerp(n50, n10, 0.25f), a100, 0.16f),
+        surfaceContainer = lerp(lerp(n100, n50, 0.8f), a100, 0.22f),
+        surfaceContainerHigh = lerp(lerp(n100, n50, 0.4f), a100, 0.28f),
+        surfaceContainerHighest = lerp(n100, a100, 0.35f),
     )
 }
 
 @RequiresApi(Build.VERSION_CODES.S)
 private fun samsungDynamicDarkColorScheme(context: Context): ColorScheme {
+    val a800 = context.sysColor(android.R.color.system_accent1_800)
+    val a900 = context.sysColor(android.R.color.system_accent1_900)
+
     val n100 = context.sysColor(android.R.color.system_neutral1_100)
     val n700 = context.sysColor(android.R.color.system_neutral1_700)
     val n800 = context.sysColor(android.R.color.system_neutral1_800)
@@ -118,10 +123,10 @@ private fun samsungDynamicDarkColorScheme(context: Context): ColorScheme {
     val nv400 = context.sysColor(android.R.color.system_neutral2_400)
     val nv700 = context.sysColor(android.R.color.system_neutral2_700)
 
-    val surfaceTone = lerp(n900, n1000, 0.4f)
+    val surfaceTone = lerp(lerp(n900, n1000, 0.35f), a900, 0.18f)
     return darkColorScheme(
         primary = context.sysColor(android.R.color.system_accent1_200),
-        onPrimary = context.sysColor(android.R.color.system_accent1_800),
+        onPrimary = a800,
         primaryContainer = context.sysColor(android.R.color.system_accent1_700),
         onPrimaryContainer = context.sysColor(android.R.color.system_accent1_100),
         inversePrimary = context.sysColor(android.R.color.system_accent1_600),
@@ -145,12 +150,12 @@ private fun samsungDynamicDarkColorScheme(context: Context): ColorScheme {
         outline = nv400,
         outlineVariant = nv700,
         scrim = n1000,
-        surfaceBright = lerp(n800, n700, 0.4f),
+        surfaceBright = lerp(lerp(n800, n700, 0.4f), a800, 0.22f),
         surfaceDim = surfaceTone,
-        surfaceContainerLowest = lerp(n900, n1000, 0.6f),
-        surfaceContainerLow = n900,
-        surfaceContainer = lerp(n900, n800, 0.2f),
-        surfaceContainerHigh = lerp(n900, n800, 0.7f),
-        surfaceContainerHighest = lerp(n800, n700, 0.2f),
+        surfaceContainerLowest = lerp(n900, n1000, 0.55f),
+        surfaceContainerLow = lerp(n900, a900, 0.22f),
+        surfaceContainer = lerp(lerp(n900, n800, 0.25f), a900, 0.28f),
+        surfaceContainerHigh = lerp(lerp(n900, n800, 0.65f), a800, 0.22f),
+        surfaceContainerHighest = lerp(lerp(n800, n700, 0.2f), a800, 0.28f),
     )
 }
