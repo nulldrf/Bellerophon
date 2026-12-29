@@ -2,7 +2,9 @@ package io.github.nulldrf.bellerophon
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -548,6 +550,7 @@ private fun BellerophonScreen() {
 
             // 6. Native LMKD Tuning (live socket parameters via ProcessList.setLmkdParameter — off by default)
             item {
+                val bgKeepingSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 val showFreelimit = state.lmkdTuneFreelimit
                 val totalItems = 3 + (if (showFreelimit) 1 else 0)
                 var idx = 0
@@ -557,10 +560,14 @@ private fun BellerophonScreen() {
                 ) {
                     SegmentedSwitchItem(
                         title = "Background Keeping Policy",
-                        description = "Relaxes medium-pressure background kills while keeping critical OOM protection (One UI 5+)",
+                        description = if (bgKeepingSupported) {
+                            "Relaxes medium-pressure background kills while keeping critical OOM protection"
+                        } else {
+                            "Requires Android 13+ (One UI 5+)"
+                        },
                         icon = Icons.Rounded.Shield,
-                        checked = state.lmkdBgKeeping,
-                        enabled = state.masterEnabled,
+                        checked = bgKeepingSupported && state.lmkdBgKeeping,
+                        enabled = state.masterEnabled && bgKeepingSupported,
                         index = idx++,
                         count = totalItems,
                         onCheckedChange = { checked ->
@@ -643,11 +650,11 @@ private fun BellerophonScreen() {
                                     return@Button
                                 }
                                 runCatching {
-                                    val targets = svc.runningTargets
+                                    val targets = svc.runningTargets.filter { it.uid == Process.SYSTEM_UID }
                                     if (targets.isEmpty()) {
                                         Toast.makeText(
                                             context,
-                                            "No active targets (reboot once after first install)",
+                                            "No active system_server target (reboot once after first install)",
                                             Toast.LENGTH_LONG,
                                         ).show()
                                     } else {

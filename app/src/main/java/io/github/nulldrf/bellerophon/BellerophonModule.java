@@ -1,6 +1,7 @@
 package io.github.nulldrf.bellerophon;
 
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -58,12 +59,16 @@ public class BellerophonModule extends XposedModule {
     private volatile int slmkEmptyMax = Prefs.DEF_SLMK_EMPTY_MAX;
     private volatile boolean slmkBlockSlotShrink = Prefs.DEF_SLMK_BLOCK_SLOT_SHRINK;
     private volatile boolean slmkBlockCamKillBoost = Prefs.DEF_SLMK_BLOCK_CAM_KILL_BOOST;
+
     // Samsung ProcessList.setLmkdParameter wire IDs (frozen across Android 11-16 / One UI 3-8)
     private static final int LMK_PARAM_ENABLE_CMARBINFREE_SUB = 11;
     private static final int LMK_PARAM_FREELIMIT_VAL = 14;
-    private static final int LMK_PARAM_SET_BG_KEEPING = 19;
+    private static final int LMK_PARAM_SET_BG_KEEPING = 19; // Android 13+ (API 33 / One UI 5+) only
 
-    private volatile boolean lmkdParamsTouched = false;
+    // Independent per-option touched flags so enabling one option never overwrites untouched LMKD params
+    private volatile boolean lmkdBgKeepingTouched = false;
+    private volatile boolean lmkdCmaSubTouched = false;
+    private volatile boolean lmkdFreelimitTouched = false;
 
     private volatile boolean vmLockWatermark = Prefs.DEF_VM_LOCK_WATERMARK;
     private volatile int vmWatermarkScale = Prefs.DEF_VM_WATERMARK_SCALE;
@@ -119,7 +124,10 @@ public class BellerophonModule extends XposedModule {
                     this.chimeraStrategyInstance,
                     this.stockMemFreeTarget,
                     this.stockProtectedHome,
-                    this.stockProtectedLmkd
+                    this.stockProtectedLmkd,
+                    this.lmkdBgKeepingTouched,
+                    this.lmkdCmaSubTouched,
+                    this.lmkdFreelimitTouched
             });
             log(Log.INFO, TAG, "onHotReloading: state saved, ready to hand off to new generation");
             return true;
@@ -166,6 +174,17 @@ public class BellerophonModule extends XposedModule {
                     }
                     if (arr[6] instanceof Integer lmkd) {
                         this.stockProtectedLmkd = lmkd;
+                    }
+                }
+                if (arr.length >= 10) {
+                    if (arr[7] instanceof Boolean b) {
+                        this.lmkdBgKeepingTouched = b;
+                    }
+                    if (arr[8] instanceof Boolean b) {
+                        this.lmkdCmaSubTouched = b;
+                    }
+                    if (arr[9] instanceof Boolean b) {
+                        this.lmkdFreelimitTouched = b;
                     }
                 }
             } else if (saved instanceof ClassLoader cl) {
@@ -264,7 +283,10 @@ public class BellerophonModule extends XposedModule {
                         + " protectedCount=" + chimeraProtectedCount
                         + " slmkSlots=" + slmkCachedMax + "/" + slmkEmptyMax
                         + " vmWatermark=" + vmLockWatermark + "(" + vmWatermarkScale + ")"
-                        + " vmSwappiness=" + vmLockSwappiness + "(" + vmSwappiness + ")");
+                        + " vmSwappiness=" + vmLockSwappiness + "(" + vmSwappiness + ")"
+                        + " lmkdBgKeep=" + lmkdBgKeeping
+                        + " lmkdNoCmaSub=" + lmkdDisableCmaSub
+                        + " lmkdFreelimit=" + lmkdTuneFreelimit + "(" + lmkdFreelimitVal + ")");
                 if (this.systemClassLoader != null
                         && (key == null
                         || Prefs.KEY_MASTER_ENABLED.equals(key)
@@ -549,12 +571,12 @@ public class BellerophonModule extends XposedModule {
                             if (masterEnabled && slmkTuneSlots) {
                                 originCachedMaxField.setInt(self, slmkCachedMax);
                                 originEmptyMaxField.setInt(self, slmkEmptyMax);
-                                if (slmkBlockSlotShrink) {
-                                    bgSlotStateField.setInt(self, 0);
-                                }
                             } else if (stockCachedMax > 0 && stockEmptyMax > 0) {
                                 originCachedMaxField.setInt(self, stockCachedMax);
                                 originEmptyMaxField.setInt(self, stockEmptyMax);
+                            }
+                            if (masterEnabled && slmkBlockSlotShrink) {
+                                bgSlotStateField.setInt(self, 0);
                             }
                         }
                         return chain.proceed();
@@ -1166,7 +1188,7 @@ public class BellerophonModule extends XposedModule {
     }
 
     private void applyBgSlotLimitsNow(ClassLoader cl) {
-        if (!this.masterEnabled && this.stockCachedMax < 0) {
+        if (!this.inSystemServer || (!this.masterEnabled && this.stockCachedMax < 0)) {
             return;
         }
         try {
@@ -1216,6 +1238,9 @@ public class BellerophonModule extends XposedModule {
     }
 
     private void syncCustomEfkBlockFlag(ClassLoader cl) {
+        if (!this.inSystemServer) {
+            return;
+        }
         try {
             Object dha = getDynamicHiddenAppInstance(cl);
             if (dha == null) {
@@ -1235,6 +1260,9 @@ public class BellerophonModule extends XposedModule {
     }
 
     private void applyVmSysctlsNow(ClassLoader cl) {
+        if (!this.inSystemServer) {
+            return;
+        }
         syncCustomEfkBlockFlag(cl);
         if (!this.masterEnabled) {
             return;
@@ -1258,13 +1286,100 @@ public class BellerophonModule extends XposedModule {
         }
     }
 
+    private static String getSystemProperty(String key, String defVal) {
+        try {
+            Class<?> spClass = Class.forName("android.os.SystemProperties");
+            Method getMethod = spClass.getDeclaredMethod("get", String.class, String.class);
+            Object res = getMethod.invoke(null, key, defVal);
+            return (res instanceof String s && !s.isEmpty()) ? s : defVal;
+        } catch (Throwable ignored) {
+            return defVal;
+        }
+    }
+
+    private static boolean resolveStockSlmkBool(ClassLoader cl, String slmkName, String dhaFieldName, boolean fallback) {
+        // 1. Honor device_config override if set (same precedence as Samsung lmkd)
+        String devCfg = getSystemProperty("persist.device_config.slmkd_native." + slmkName, "");
+        if (!devCfg.isEmpty()) {
+            return Boolean.parseBoolean(devCfg);
+        }
+        // 2. Read DynamicHiddenApp static field when present (Android 11-14)
+        if (dhaFieldName != null && cl != null) {
+            try {
+                Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
+                Field f = dhaClass.getDeclaredField(dhaFieldName);
+                f.setAccessible(true);
+                return f.getBoolean(null);
+            } catch (Throwable ignored) {
+            }
+        }
+        // 3. Read via BgAppPropManager (handles ro.slmk / 2nd / 3rd RAM tiers on Android 13-16)
+        if (cl != null) {
+            try {
+                Class<?> propMgr = cl.loadClass("com.android.server.bgslotmanager.BgAppPropManager");
+                Method m = propMgr.getDeclaredMethod("getSlmkPropertyBool", String.class, String.class);
+                m.setAccessible(true);
+                Object res = m.invoke(null, slmkName, Boolean.toString(fallback));
+                if (res instanceof Boolean b) {
+                    return b;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return Boolean.parseBoolean(getSystemProperty("ro.slmk." + slmkName, Boolean.toString(fallback)));
+    }
+
+    private static int resolveStockFreelimitVal(ClassLoader cl) {
+        String devCfg = getSystemProperty("persist.device_config.slmkd_native.freelimit_val", "");
+        if (!devCfg.isEmpty()) {
+            try {
+                return Integer.parseInt(devCfg);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (cl != null) {
+            try {
+                Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
+                Field fFree = dhaClass.getDeclaredField("LMK_FREELIMIT_VAL");
+                fFree.setAccessible(true);
+                return fFree.getInt(null);
+            } catch (Throwable ignored) {
+            }
+            try {
+                Class<?> propMgr = cl.loadClass("com.android.server.bgslotmanager.BgAppPropManager");
+                Method m = propMgr.getDeclaredMethod("getSlmkPropertyInt", String.class, String.class);
+                m.setAccessible(true);
+                Object res = m.invoke(null, "freelimit_val", "11");
+                if (res instanceof Integer v) {
+                    return v;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            return Integer.parseInt(getSystemProperty("ro.slmk.freelimit_val", "11"));
+        } catch (NumberFormatException ignored) {
+            return 11;
+        }
+    }
+
     private void applyLmkdParamsNow(ClassLoader cl) {
-        if (cl == null) {
+        if (!this.inSystemServer || cl == null) {
             return;
         }
-        boolean anyActive = this.masterEnabled
-                && (this.lmkdBgKeeping || this.lmkdDisableCmaSub || this.lmkdTuneFreelimit);
-        if (!anyActive && !this.lmkdParamsTouched) {
+        // Each parameter is strictly gated on its own toggle + touched state so enabling one
+        // option never sends or overwrites any other LMKD parameter.
+        boolean bgKeepSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        boolean wantBgKeep = bgKeepSupported && this.masterEnabled && this.lmkdBgKeeping;
+        boolean sendBgKeep = bgKeepSupported && (wantBgKeep || this.lmkdBgKeepingTouched);
+
+        boolean wantDisableCma = this.masterEnabled && this.lmkdDisableCmaSub;
+        boolean sendCmaSub = wantDisableCma || this.lmkdCmaSubTouched;
+
+        boolean wantFreelimit = this.masterEnabled && this.lmkdTuneFreelimit;
+        boolean sendFreelimit = wantFreelimit || this.lmkdFreelimitTouched;
+
+        if (!sendBgKeep && !sendCmaSub && !sendFreelimit) {
             return;
         }
         try {
@@ -1272,34 +1387,33 @@ public class BellerophonModule extends XposedModule {
             Method setParam = plClass.getDeclaredMethod("setLmkdParameter", int.class, int.class);
             setParam.setAccessible(true);
 
-            int stockFreelimit = 11;
-            boolean stockCmaSub = true;
-            try {
-                Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
-                Field fFree = dhaClass.getDeclaredField("LMK_FREELIMIT_VAL");
-                fFree.setAccessible(true);
-                stockFreelimit = fFree.getInt(null);
-            } catch (Throwable ignored) {
-            }
-            try {
-                Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
-                Field fCma = dhaClass.getDeclaredField("LMK_ENABLE_CMARBINFREE_SUB");
-                fCma.setAccessible(true);
-                stockCmaSub = fCma.getBoolean(null);
-            } catch (Throwable ignored) {
+            StringBuilder summary = new StringBuilder();
+
+            if (sendBgKeep) {
+                int val = wantBgKeep ? 1 : (resolveStockSlmkBool(cl, "use_bg_keeping_policy", null, false) ? 1 : 0);
+                setParam.invoke(null, LMK_PARAM_SET_BG_KEEPING, val);
+                this.lmkdBgKeepingTouched = wantBgKeep;
+                summary.append("bgKeeping=").append(val);
             }
 
-            int bgKeepVal = (this.masterEnabled && this.lmkdBgKeeping) ? 1 : 0;
-            int cmaSubVal = (this.masterEnabled && this.lmkdDisableCmaSub) ? 0 : (stockCmaSub ? 1 : 0);
-            int freelimitVal = (this.masterEnabled && this.lmkdTuneFreelimit) ? this.lmkdFreelimitVal : stockFreelimit;
+            if (sendCmaSub) {
+                int val = wantDisableCma ? 0
+                        : (resolveStockSlmkBool(cl, "enable_cmarbinfree_sub", "LMK_ENABLE_CMARBINFREE_SUB", true) ? 1 : 0);
+                setParam.invoke(null, LMK_PARAM_ENABLE_CMARBINFREE_SUB, val);
+                this.lmkdCmaSubTouched = wantDisableCma;
+                if (summary.length() > 0) summary.append(", ");
+                summary.append("cmaRbinSub=").append(val);
+            }
 
-            setParam.invoke(null, LMK_PARAM_SET_BG_KEEPING, bgKeepVal);
-            setParam.invoke(null, LMK_PARAM_ENABLE_CMARBINFREE_SUB, cmaSubVal);
-            setParam.invoke(null, LMK_PARAM_FREELIMIT_VAL, freelimitVal);
-            this.lmkdParamsTouched = anyActive;
+            if (sendFreelimit) {
+                int val = wantFreelimit ? this.lmkdFreelimitVal : resolveStockFreelimitVal(cl);
+                setParam.invoke(null, LMK_PARAM_FREELIMIT_VAL, val);
+                this.lmkdFreelimitTouched = wantFreelimit;
+                if (summary.length() > 0) summary.append(", ");
+                summary.append("freelimitVal=").append(val);
+            }
 
-            log(Log.INFO, TAG, "Applied Native LMKD params (bgKeeping=" + bgKeepVal
-                    + ", cmaRbinSub=" + cmaSubVal + ", freelimitVal=" + freelimitVal + ")");
+            log(Log.INFO, TAG, "Applied Native LMKD params (" + summary + ")");
         } catch (Throwable t) {
             log(Log.WARN, TAG, "Could not apply Native LMKD parameters", t);
         }
