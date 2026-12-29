@@ -19,8 +19,8 @@ import io.github.libxposed.api.XposedModule;
  *
  * Strictly scoped to system_server only; detaches immediately if ever loaded in any
  * other process. Targets exclusively Samsung Chimera and SLMK (BGSlotManager /
- * CameraKillModeManager / CustomEFKManager / KillPolicyManager). Supports both
- * Android 14 (One UI 6) and Android 15 (One UI 7 R8-inlined) services.jar layouts.
+ * DynamicHiddenApp / CameraKillModeManager / CustomEFKManager / KillPolicyManager).
+ * Verified across Android 11–16 (One UI 3–8) services.jar layouts.
  * Cache freezing compatible: never hooks cgroup/SIGSTOP freezer, CachedAppOptimizer,
  * ProcessList.setOomAdj, or signal dispatch.
  *
@@ -336,151 +336,168 @@ public class BellerophonModule extends XposedModule {
         Set<String> installedIds = new HashSet<>();
 
         // 1. Chimera Policy Execution (Disable vs Tame vs Stock)
-        hookChimeraExecutePolicy(cl, "com.android.server.chimera.AggressivePolicyHandler",
+        // Android 12-16: com.android.server.chimera.{Aggressive,Conservative}PolicyHandler
+        // Android 11 (One UI 3): com.android.server.ipm.chimera.ChimeraPolicyHandler
+        boolean hookedModernChimera = false;
+        hookedModernChimera |= hookChimeraExecutePolicy(cl, "com.android.server.chimera.AggressivePolicyHandler",
                 "chimera_aggressive_exec", installedIds);
-        hookChimeraExecutePolicy(cl, "com.android.server.chimera.ConservativePolicyHandler",
+        hookedModernChimera |= hookChimeraExecutePolicy(cl, "com.android.server.chimera.ConservativePolicyHandler",
                 "chimera_conservative_exec", installedIds);
+        if (!hookedModernChimera) {
+            hookLegacyA11Chimera(cl, installedIds);
+        }
 
-        // 2. Chimera Strategy Tuning (active in Tame mode)
+        // 2. Chimera Strategy Tuning (active in Tame mode — Android 11-16)
         hookChimeraStrategy(cl, installedIds);
 
-        // 3. Chimera QuickReclaim, DeviceIdle, and PMM Critical / QuotaKill
-        try {
-            Class<?> policyHandlerClass = cl.loadClass("com.android.server.chimera.PolicyHandler");
-
-            Method clearQuickReclaim = null;
+        // 3. Chimera QuickReclaim, DeviceIdle, and PMM Critical / QuotaKill (Android 12-16)
+        if (hookedModernChimera) {
             try {
-                clearQuickReclaim = policyHandlerClass.getDeclaredMethod("clearQuickReclaimFields");
-            } catch (Throwable ignored) {
-            }
-            final Method clearQuickReclaimMethod = clearQuickReclaim;
+                Class<?> policyHandlerClass = cl.loadClass("com.android.server.chimera.PolicyHandler");
 
-            // QuickReclaim: Android 14 has filterAppListForQuickReclaim + quickKill;
-            // Android 15 (One UI 7) R8-inlined both into onAppLaunchIntent(String).
-            boolean hookedA14QuickReclaim = false;
-            try {
-                Method filterQuickReclaim = policyHandlerClass.getDeclaredMethod("filterAppListForQuickReclaim");
-                hook(filterQuickReclaim)
-                        .setId("chimera_filter_quick_reclaim")
-                        .setExceptionMode(ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            if (masterEnabled && blockQuickReclaim) {
-                                return null;
-                            }
-                            return chain.proceed();
-                        });
-                installedIds.add("chimera_filter_quick_reclaim");
-            } catch (NoSuchMethodException ignored) {
-            } catch (Throwable t) {
-                log(Log.WARN, TAG, "filterAppListForQuickReclaim hook failed (skipping)", t);
-            }
-
-            try {
-                Method quickKill = policyHandlerClass.getDeclaredMethod(
-                        "quickKill", List.class, String.class, long.class, boolean.class);
-                hook(quickKill)
-                        .setId("chimera_quick_kill")
-                        .setExceptionMode(ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            if (masterEnabled && blockQuickReclaim) {
-                                // Close any already-opened pidFds to prevent fd leaks
-                                if (clearQuickReclaimMethod != null && chain.getThisObject() != null) {
-                                    try {
-                                        getInvoker(clearQuickReclaimMethod).invoke(chain.getThisObject());
-                                    } catch (Throwable ignored) {
-                                    }
-                                }
-                                log(Log.DEBUG, TAG, "Blocked Chimera quickKill for " + chain.getArg(1));
-                                return null;
-                            }
-                            return chain.proceed();
-                        });
-                installedIds.add("chimera_quick_kill");
-                hookedA14QuickReclaim = true;
-            } catch (NoSuchMethodException ignored) {
-            }
-
-            if (!hookedA14QuickReclaim) {
+                Method clearQuickReclaim = null;
                 try {
-                    Method onAppLaunch = policyHandlerClass.getDeclaredMethod("onAppLaunchIntent", String.class);
-                    hook(onAppLaunch)
-                            .setId("chimera_on_app_launch_intent")
+                    clearQuickReclaim = policyHandlerClass.getDeclaredMethod("clearQuickReclaimFields");
+                } catch (Throwable ignored) {
+                }
+                final Method clearQuickReclaimMethod = clearQuickReclaim;
+
+                // QuickReclaim: Android 13-14 have filterAppListForQuickReclaim + quickKill;
+                // Android 15-16 (One UI 7-8) R8-inlined both into onAppLaunchIntent(String);
+                // Android 12 does not have QuickReclaim.
+                boolean hookedA14QuickReclaim = false;
+                try {
+                    Method filterQuickReclaim = policyHandlerClass.getDeclaredMethod("filterAppListForQuickReclaim");
+                    hook(filterQuickReclaim)
+                            .setId("chimera_filter_quick_reclaim")
                             .setExceptionMode(ExceptionMode.PROTECTIVE)
                             .intercept(chain -> {
                                 if (masterEnabled && blockQuickReclaim) {
+                                    return null;
+                                }
+                                return chain.proceed();
+                            });
+                    installedIds.add("chimera_filter_quick_reclaim");
+                } catch (NoSuchMethodException ignored) {
+                } catch (Throwable t) {
+                    log(Log.WARN, TAG, "filterAppListForQuickReclaim hook failed (skipping)", t);
+                }
+
+                try {
+                    Method quickKill = policyHandlerClass.getDeclaredMethod(
+                            "quickKill", List.class, String.class, long.class, boolean.class);
+                    hook(quickKill)
+                            .setId("chimera_quick_kill")
+                            .setExceptionMode(ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                if (masterEnabled && blockQuickReclaim) {
+                                    // Close any already-opened pidFds to prevent fd leaks
                                     if (clearQuickReclaimMethod != null && chain.getThisObject() != null) {
                                         try {
                                             getInvoker(clearQuickReclaimMethod).invoke(chain.getThisObject());
                                         } catch (Throwable ignored) {
                                         }
                                     }
-                                    log(Log.DEBUG, TAG, "Blocked Chimera QuickReclaim onAppLaunchIntent for " + chain.getArg(0));
+                                    log(Log.DEBUG, TAG, "Blocked Chimera quickKill for " + chain.getArg(1));
                                     return null;
                                 }
                                 return chain.proceed();
                             });
-                    installedIds.add("chimera_on_app_launch_intent");
-                    log(Log.INFO, TAG, "Hooked PolicyHandler.onAppLaunchIntent (One UI 7 QuickReclaim)");
-                } catch (Throwable t) {
-                    log(Log.WARN, TAG, "QuickReclaim hook unavailable on this firmware", t);
+                    installedIds.add("chimera_quick_kill");
+                    hookedA14QuickReclaim = true;
+                } catch (NoSuchMethodException ignored) {
                 }
-            }
 
-            Method onDeviceIdle = policyHandlerClass.getDeclaredMethod("onDeviceIdle");
-            hook(onDeviceIdle)
-                    .setId("chimera_device_idle")
-                    .setExceptionMode(ExceptionMode.PROTECTIVE)
-                    .intercept(chain -> {
-                        if (masterEnabled && blockDeviceIdle) {
-                            return null;
-                        }
-                        return chain.proceed();
-                    });
-            installedIds.add("chimera_device_idle");
+                if (!hookedA14QuickReclaim) {
+                    try {
+                        Method onAppLaunch = policyHandlerClass.getDeclaredMethod("onAppLaunchIntent", String.class);
+                        hook(onAppLaunch)
+                                .setId("chimera_on_app_launch_intent")
+                                .setExceptionMode(ExceptionMode.PROTECTIVE)
+                                .intercept(chain -> {
+                                    if (masterEnabled && blockQuickReclaim) {
+                                        if (clearQuickReclaimMethod != null && chain.getThisObject() != null) {
+                                            try {
+                                                getInvoker(clearQuickReclaimMethod).invoke(chain.getThisObject());
+                                            } catch (Throwable ignored) {
+                                            }
+                                        }
+                                        log(Log.DEBUG, TAG, "Blocked Chimera QuickReclaim onAppLaunchIntent for " + chain.getArg(0));
+                                        return null;
+                                    }
+                                    return chain.proceed();
+                                });
+                        installedIds.add("chimera_on_app_launch_intent");
+                        log(Log.INFO, TAG, "Hooked PolicyHandler.onAppLaunchIntent (One UI 7/8 QuickReclaim)");
+                    } catch (NoSuchMethodException ignored) {
+                    } catch (Throwable t) {
+                        log(Log.WARN, TAG, "QuickReclaim hook unavailable on this firmware", t);
+                    }
+                }
 
-            // Android 14: handlePMMCritical()
-            try {
-                Method handlePmmCritical = policyHandlerClass.getDeclaredMethod("handlePMMCritical");
-                hook(handlePmmCritical)
-                        .setId("chimera_pmm_critical")
-                        .setExceptionMode(ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            if (masterEnabled && chimeraMode == Prefs.MODE_CHIMERA_DISABLE) {
-                                return null;
-                            }
-                            return chain.proceed();
-                        });
-                installedIds.add("chimera_pmm_critical");
-            } catch (NoSuchMethodException ignored) {
+                // Android 13-16: onDeviceIdle() (absent on Android 12)
+                try {
+                    Method onDeviceIdle = policyHandlerClass.getDeclaredMethod("onDeviceIdle");
+                    hook(onDeviceIdle)
+                            .setId("chimera_device_idle")
+                            .setExceptionMode(ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                if (masterEnabled && blockDeviceIdle) {
+                                    return null;
+                                }
+                                return chain.proceed();
+                            });
+                    installedIds.add("chimera_device_idle");
+                } catch (NoSuchMethodException ignored) {
+                } catch (Throwable t) {
+                    log(Log.WARN, TAG, "onDeviceIdle hook failed (skipping)", t);
+                }
+
+                // Android 12-14: handlePMMCritical()
+                try {
+                    Method handlePmmCritical = policyHandlerClass.getDeclaredMethod("handlePMMCritical");
+                    hook(handlePmmCritical)
+                            .setId("chimera_pmm_critical")
+                            .setExceptionMode(ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                if (masterEnabled && chimeraMode == Prefs.MODE_CHIMERA_DISABLE) {
+                                    return null;
+                                }
+                                return chain.proceed();
+                            });
+                    installedIds.add("chimera_pmm_critical");
+                } catch (NoSuchMethodException ignored) {
+                } catch (Throwable t) {
+                    log(Log.WARN, TAG, "handlePMMCritical hook failed (skipping)", t);
+                }
+
+                // Android 15-16 (One UI 7/8): onQuotaKill(boolean) bypasses executePolicy
+                try {
+                    Method onQuotaKill = policyHandlerClass.getDeclaredMethod("onQuotaKill", boolean.class);
+                    hook(onQuotaKill)
+                            .setId("chimera_quota_kill")
+                            .setExceptionMode(ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                if (masterEnabled && chimeraMode == Prefs.MODE_CHIMERA_DISABLE) {
+                                    return null;
+                                }
+                                return chain.proceed();
+                            });
+                    installedIds.add("chimera_quota_kill");
+                    log(Log.INFO, TAG, "Hooked PolicyHandler.onQuotaKill (One UI 7/8)");
+                } catch (NoSuchMethodException ignored) {
+                } catch (Throwable t) {
+                    log(Log.WARN, TAG, "onQuotaKill hook failed (skipping)", t);
+                }
+
+                log(Log.INFO, TAG, "Hooked Chimera PolicyHandler");
             } catch (Throwable t) {
-                log(Log.WARN, TAG, "handlePMMCritical hook failed (skipping)", t);
+                log(Log.ERROR, TAG, "Failed to hook Chimera PolicyHandler", t);
             }
-
-            // Android 15 (One UI 7): onQuotaKill(boolean) bypasses executePolicy
-            try {
-                Method onQuotaKill = policyHandlerClass.getDeclaredMethod("onQuotaKill", boolean.class);
-                hook(onQuotaKill)
-                        .setId("chimera_quota_kill")
-                        .setExceptionMode(ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            if (masterEnabled && chimeraMode == Prefs.MODE_CHIMERA_DISABLE) {
-                                return null;
-                            }
-                            return chain.proceed();
-                        });
-                installedIds.add("chimera_quota_kill");
-                log(Log.INFO, TAG, "Hooked PolicyHandler.onQuotaKill (One UI 7)");
-            } catch (NoSuchMethodException ignored) {
-            } catch (Throwable t) {
-                log(Log.WARN, TAG, "onQuotaKill hook failed (skipping)", t);
-            }
-
-            log(Log.INFO, TAG, "Hooked Chimera PolicyHandler");
-        } catch (Throwable t) {
-            log(Log.ERROR, TAG, "Failed to hook Chimera PolicyHandler", t);
         }
 
-        // 4. SLMK / BGSlotManager (tunable cached & empty slots + clean restore + block shrink)
+        // 4. SLMK Slots: BGSlotManager (Android 13-16) or DynamicHiddenApp (Android 11-12)
+        boolean hookedBgSlotManager = false;
         try {
             Class<?> bgSlotClass = cl.loadClass("com.android.server.bgslotmanager.BGSlotManager");
 
@@ -523,19 +540,60 @@ public class BellerophonModule extends XposedModule {
             } catch (Throwable ignored) {
             }
 
-            // Optional on One UI 7 (R8-inlined; BGSlotState=0 in changeBGSlot already guards shrink)
+            // Optional on One UI 7/8 (R8-inlined; BGSlotState=0 in changeBGSlot already guards shrink)
             hookOptionalConditionalNoOp(bgSlotClass, "setCameraBGSlot", "slmk_camera_bg_slot", installedIds,
                     () -> masterEnabled && slmkBlockSlotShrink);
             hookOptionalConditionalNoOp(bgSlotClass, "setHighResBGSlot", "slmk_highres_bg_slot", installedIds,
                     () -> masterEnabled && slmkBlockSlotShrink);
 
+            hookedBgSlotManager = true;
             log(Log.INFO, TAG, "Hooked BGSlotManager (cachedMax=" + slmkCachedMax
                     + ", emptyMax=" + slmkEmptyMax + ", hotReload=" + isHotReload + ")");
+        } catch (ClassNotFoundException ignored) {
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "Failed to hook BGSlotManager", t);
         }
 
-        // 5. SLMK / CameraKillModeManager (block LMKD camera kill boost opcode 13)
+        if (!hookedBgSlotManager) {
+            // Android 11-12 (One UI 3-4): SLMK slots live directly in DynamicHiddenApp
+            try {
+                Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
+                Field maxCachedField = dhaClass.getDeclaredField("MAX_CACHED_APPS");
+                maxCachedField.setAccessible(true);
+                Field maxEmptyField = dhaClass.getDeclaredField("MAX_EMPTY_APPS");
+                maxEmptyField.setAccessible(true);
+
+                Method updateDefaultCachedMax = dhaClass.getDeclaredMethod("updateDefaultCachedMAX");
+                hook(updateDefaultCachedMax)
+                        .setId("slmk_dha_update_cached_max")
+                        .setExceptionMode(ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            if (stockCachedMax < 0) {
+                                stockCachedMax = maxCachedField.getInt(null);
+                                stockEmptyMax = maxEmptyField.getInt(null);
+                            }
+                            if (masterEnabled && slmkTuneSlots) {
+                                maxCachedField.setInt(null, slmkCachedMax);
+                                maxEmptyField.setInt(null, slmkEmptyMax);
+                            } else if (stockCachedMax > 0 && stockEmptyMax > 0) {
+                                maxCachedField.setInt(null, stockCachedMax);
+                                maxEmptyField.setInt(null, stockEmptyMax);
+                            }
+                            return chain.proceed();
+                        });
+                installedIds.add("slmk_dha_update_cached_max");
+
+                hookOptionalConditionalNoOp(dhaClass, "setResCached", "slmk_dha_res_cached", installedIds,
+                        () -> masterEnabled && slmkBlockSlotShrink);
+
+                log(Log.INFO, TAG, "Hooked DynamicHiddenApp.updateDefaultCachedMAX (One UI 3/4 SLMK slots)");
+            } catch (Throwable t) {
+                log(Log.ERROR, TAG, "Failed to hook legacy DynamicHiddenApp SLMK slots", t);
+            }
+        }
+
+        // 5. SLMK Camera Kill Mode: CameraKillModeManager (Android 13-16) or DynamicHiddenApp$1 (Android 11-12)
+        boolean hookedCamKillManager = false;
         try {
             Class<?> camKillClass = cl.loadClass("com.android.server.bgslotmanager.CameraKillModeManager");
             boolean hookedA14Cam = false;
@@ -573,7 +631,7 @@ public class BellerophonModule extends XposedModule {
             }
 
             if (!hookedA14Cam) {
-                // Android 15 (One UI 7): both methods R8-inlined into onCameraDeviceStateChanged
+                // Android 15-16 (One UI 7/8): both methods R8-inlined into onCameraDeviceStateChanged
                 Method onCamState = camKillClass.getDeclaredMethod(
                         "onCameraDeviceStateChanged", String.class, int.class, int.class, String.class);
                 hook(onCamState)
@@ -586,15 +644,39 @@ public class BellerophonModule extends XposedModule {
                             return chain.proceed();
                         });
                 installedIds.add("slmk_cam_device_state");
-                log(Log.INFO, TAG, "Hooked CameraKillModeManager.onCameraDeviceStateChanged (One UI 7)");
+                log(Log.INFO, TAG, "Hooked CameraKillModeManager.onCameraDeviceStateChanged (One UI 7/8)");
             } else {
                 log(Log.INFO, TAG, "Hooked CameraKillModeManager");
             }
+            hookedCamKillManager = true;
+        } catch (ClassNotFoundException ignored) {
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "Failed to hook CameraKillModeManager", t);
         }
 
-        // 6. Kernel VM / CustomEFKManager (block dynamic watermark_scale_factor overrides)
+        if (!hookedCamKillManager) {
+            // Android 11-12 (One UI 3-4): camera kill boost lives in DynamicHiddenApp$1.onCameraDeviceStateChanged
+            try {
+                Class<?> dhaCamClass = cl.loadClass("com.android.server.am.DynamicHiddenApp$1");
+                Method onCamState = dhaCamClass.getDeclaredMethod(
+                        "onCameraDeviceStateChanged", String.class, int.class, int.class, String.class);
+                hook(onCamState)
+                        .setId("slmk_dha_cam_device_state")
+                        .setExceptionMode(ExceptionMode.PROTECTIVE)
+                        .intercept(chain -> {
+                            if (masterEnabled && slmkBlockCamKillBoost) {
+                                return null;
+                            }
+                            return chain.proceed();
+                        });
+                installedIds.add("slmk_dha_cam_device_state");
+                log(Log.INFO, TAG, "Hooked DynamicHiddenApp$1.onCameraDeviceStateChanged (One UI 3/4)");
+            } catch (Throwable t) {
+                log(Log.WARN, TAG, "Camera kill callback not found on this firmware", t);
+            }
+        }
+
+        // 6. Kernel VM / CustomEFKManager (block dynamic watermark_scale_factor overrides — Android 13-16)
         try {
             Class<?> efkClass = cl.loadClass("com.android.server.bgslotmanager.CustomEFKManager");
             boolean hookedA14Efk = false;
@@ -612,17 +694,28 @@ public class BellerophonModule extends XposedModule {
                         });
                 installedIds.add("vm_efk_dec_boost");
 
-                Method getCurWm = efkClass.getDeclaredMethod("getCurWatermarkFactorScale", int.class);
-                hook(getCurWm)
-                        .setId("vm_efk_get_watermark")
-                        .setExceptionMode(ExceptionMode.PROTECTIVE)
-                        .intercept(chain -> {
-                            if (masterEnabled && vmLockWatermark) {
-                                return null;
-                            }
-                            return chain.proceed();
-                        });
-                installedIds.add("vm_efk_get_watermark");
+                // Android 14 takes (int); Android 13 takes ()
+                Method getCurWm = null;
+                try {
+                    getCurWm = efkClass.getDeclaredMethod("getCurWatermarkFactorScale", int.class);
+                } catch (NoSuchMethodException ignored) {
+                    try {
+                        getCurWm = efkClass.getDeclaredMethod("getCurWatermarkFactorScale");
+                    } catch (NoSuchMethodException ignored2) {
+                    }
+                }
+                if (getCurWm != null) {
+                    hook(getCurWm)
+                            .setId("vm_efk_get_watermark")
+                            .setExceptionMode(ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                if (masterEnabled && vmLockWatermark) {
+                                    return null;
+                                }
+                                return chain.proceed();
+                            });
+                    installedIds.add("vm_efk_get_watermark");
+                }
 
                 hookOptionalConditionalNoOp(efkClass, "restoreWatermarkScaleFactor", "vm_efk_restore_wm", installedIds,
                         () -> masterEnabled && vmLockWatermark);
@@ -634,7 +727,7 @@ public class BellerophonModule extends XposedModule {
             }
 
             if (!hookedA14Efk) {
-                // Android 15 (One UI 7): CustomEFKManager methods were R8-inlined into
+                // Android 15-16 (One UI 7/8): CustomEFKManager methods were R8-inlined into
                 // ActivityManagerPerformance$MainHandler (guarded by isBlockDecEFK),
                 // CustomEFKManager$1.onFinish ($r8$classId == 1), and WatermarkScaleTimer.
                 try {
@@ -678,13 +771,15 @@ public class BellerophonModule extends XposedModule {
                     log(Log.WARN, TAG, "Failed to hook CustomEFKManager$1.onFinish", t);
                 }
 
-                log(Log.INFO, TAG, "Hooked CustomEFKManager timers (One UI 7 watermark_scale_factor lock)");
+                log(Log.INFO, TAG, "Hooked CustomEFKManager timers (One UI 7/8 watermark_scale_factor lock)");
             }
+        } catch (ClassNotFoundException ignored) {
+            log(Log.INFO, TAG, "CustomEFKManager absent (One UI 3/4 uses direct sysctl only)");
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "Failed to hook CustomEFKManager", t);
         }
 
-        // 7. Kernel VM / KillPolicyManager (block dynamic swappiness overrides)
+        // 7. Kernel VM / KillPolicyManager (block dynamic swappiness overrides — Android 11-16)
         boolean hookedA14Swappiness = false;
         try {
             Class<?> swapCtrlClass = cl.loadClass("com.android.server.am.KillPolicyManager$SwappinessController");
@@ -707,7 +802,7 @@ public class BellerophonModule extends XposedModule {
         }
 
         if (!hookedA14Swappiness) {
-            // Android 15 (One UI 7): SwappinessController.setValue was R8-inlined into KillPolicyManager.changePolicy
+            // Android 15-16 (One UI 7/8): SwappinessController.setValue was R8-inlined into KillPolicyManager.changePolicy
             try {
                 Class<?> kpmClass = cl.loadClass("com.android.server.am.KillPolicyManager");
                 Class<?> kpmStateClass = cl.loadClass("com.android.server.am.KillPolicyManager$KpmState");
@@ -739,7 +834,7 @@ public class BellerophonModule extends XposedModule {
                             return res;
                         });
                 installedIds.add("vm_kpm_change_policy");
-                log(Log.INFO, TAG, "Hooked KillPolicyManager.changePolicy (One UI 7 swappiness lock)");
+                log(Log.INFO, TAG, "Hooked KillPolicyManager.changePolicy (One UI 7/8 swappiness lock)");
             } catch (Throwable t) {
                 log(Log.ERROR, TAG, "Failed to hook KillPolicyManager.changePolicy", t);
             }
@@ -766,7 +861,7 @@ public class BellerophonModule extends XposedModule {
         }
 
         if (!hookedPostBoot) {
-            // Android 15 (One UI 7): initDHAPostBoot was R8-inlined; hook ActivityManagerService.finishBooting
+            // Android 11-12 & Android 15-16: hook ActivityManagerService.finishBooting
             try {
                 Class<?> amsClass = cl.loadClass("com.android.server.am.ActivityManagerService");
                 Method finishBooting = amsClass.getDeclaredMethod("finishBooting");
@@ -779,7 +874,7 @@ public class BellerophonModule extends XposedModule {
                             return res;
                         });
                 installedIds.add("vm_ams_finish_booting");
-                log(Log.INFO, TAG, "Hooked ActivityManagerService.finishBooting (One UI 7 post-boot VM lock)");
+                log(Log.INFO, TAG, "Hooked ActivityManagerService.finishBooting (post-boot VM lock)");
             } catch (Throwable t) {
                 log(Log.WARN, TAG, "Failed to hook ActivityManagerService.finishBooting", t);
             }
@@ -788,11 +883,12 @@ public class BellerophonModule extends XposedModule {
         return installedIds;
     }
 
-    private void hookChimeraExecutePolicy(ClassLoader cl, String className, String id, Set<String> installedIds) {
+    private boolean hookChimeraExecutePolicy(ClassLoader cl, String className, String id, Set<String> installedIds) {
         try {
             Class<?> policyClass = cl.loadClass(className);
             Class<?> triggerSourceClass = cl.loadClass("com.android.server.chimera.ChimeraCommonUtil$TriggerSource");
             Method executePolicy = policyClass.getDeclaredMethod("executePolicy", triggerSourceClass, int.class);
+            final boolean returnsVoid = executePolicy.getReturnType() == void.class;
             hook(executePolicy)
                     .setId(id)
                     .setExceptionMode(ExceptionMode.PROTECTIVE)
@@ -801,22 +897,57 @@ public class BellerophonModule extends XposedModule {
                             captureStrategyFromPolicyHandler(chain.getThisObject());
                         }
                         if (masterEnabled && chimeraMode == Prefs.MODE_CHIMERA_DISABLE) {
-                            return 0;
+                            return returnsVoid ? null : 0;
                         }
                         return chain.proceed();
                     });
             installedIds.add(id);
-            log(Log.INFO, TAG, "Hooked " + className + ".executePolicy");
+            log(Log.INFO, TAG, "Hooked " + className + ".executePolicy (returns=" + (returnsVoid ? "void" : "int") + ")");
+            return true;
+        } catch (ClassNotFoundException ignored) {
+            return false;
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "Failed to hook " + className + ".executePolicy", t);
+            return false;
+        }
+    }
+
+    private void hookLegacyA11Chimera(ClassLoader cl, Set<String> installedIds) {
+        try {
+            Class<?> policyClass = cl.loadClass("com.android.server.ipm.chimera.ChimeraPolicyHandler");
+            Class<?> triggerSourceClass = cl.loadClass(
+                    "com.android.server.ipm.chimera.ChimeraPolicyHandler$TriggerSource");
+            Method executePolicy = policyClass.getDeclaredMethod("executePolicy", triggerSourceClass);
+            hook(executePolicy)
+                    .setId("chimera_a11_exec")
+                    .setExceptionMode(ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        if (masterEnabled && chimeraMode == Prefs.MODE_CHIMERA_DISABLE) {
+                            return null;
+                        }
+                        return chain.proceed();
+                    });
+            installedIds.add("chimera_a11_exec");
+
+            hookOptionalConditionalNoOp(policyClass, "handlePMMCritical", "chimera_a11_pmm_critical",
+                    installedIds, () -> masterEnabled && chimeraMode == Prefs.MODE_CHIMERA_DISABLE);
+
+            log(Log.INFO, TAG, "Hooked ipm.chimera.ChimeraPolicyHandler (One UI 3)");
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "Failed to hook Android 11 ipm.chimera.ChimeraPolicyHandler", t);
         }
     }
 
     private void hookChimeraStrategy(ClassLoader cl, Set<String> installedIds) {
         try {
-            Class<?> strategyClass = cl.loadClass("com.android.server.chimera.ChimeraStrategy");
+            Class<?> strategyClass;
+            try {
+                strategyClass = cl.loadClass("com.android.server.chimera.ChimeraStrategy");
+            } catch (ClassNotFoundException ignored) {
+                strategyClass = cl.loadClass("com.android.server.ipm.chimera.ChimeraStrategy");
+            }
 
-            // Android 14: hook the three strategy getter methods directly
+            // Android 11-14: hook the three strategy getter methods directly
             try {
                 Method getFreeMemTarget = strategyClass.getDeclaredMethod("getFreeMemTarget", long.class);
                 hook(getFreeMemTarget)
@@ -855,7 +986,7 @@ public class BellerophonModule extends XposedModule {
                 installedIds.add("chimera_protected_lmkd");
 
                 this.useStrategyFieldFallback = false;
-                log(Log.INFO, TAG, "Hooked ChimeraStrategy (Tame mode targetFree & protectedCount)");
+                log(Log.INFO, TAG, "Hooked " + strategyClass.getName() + " (Tame mode targetFree & protectedCount)");
                 return;
             } catch (NoSuchMethodException ignored) {
             }
@@ -994,7 +1125,7 @@ public class BellerophonModule extends XposedModule {
             try {
                 return dhaClass.getDeclaredMethod("getInstance").invoke(null);
             } catch (NoSuchMethodException ignored) {
-                // Android 15 (One UI 7): getInstance() R8-inlined; read lazy holder directly
+                // Android 15-16 (One UI 7/8): getInstance() R8-inlined; read lazy holder directly
                 Class<?> holderClass = cl.loadClass("com.android.server.am.DynamicHiddenApp$DhaClassLazyHolder");
                 Field instField = holderClass.getDeclaredField("INSTANCE");
                 instField.setAccessible(true);
@@ -1014,28 +1145,44 @@ public class BellerophonModule extends XposedModule {
             if (dha == null) {
                 return;
             }
-            Object bgSlot;
+            // Android 13-16: BGSlotManager.changeBGSlot()
+            Object bgSlot = null;
             try {
                 bgSlot = dha.getClass().getDeclaredMethod("getBGSlotManagerInstance").invoke(dha);
             } catch (NoSuchMethodException ignored) {
-                Field bgField = dha.getClass().getDeclaredField("mBGSlotManager");
-                bgField.setAccessible(true);
-                bgSlot = bgField.get(dha);
+                try {
+                    Field bgField = dha.getClass().getDeclaredField("mBGSlotManager");
+                    bgField.setAccessible(true);
+                    bgSlot = bgField.get(dha);
+                } catch (NoSuchFieldException ignored2) {
+                }
             }
-            if (bgSlot == null) {
+            if (bgSlot != null) {
+                // Only apply if BGSlotManager.mDynamicHiddenApp has finished boot init
+                Field dhaField = bgSlot.getClass().getDeclaredField("mDynamicHiddenApp");
+                dhaField.setAccessible(true);
+                if (dhaField.get(bgSlot) == null) {
+                    return;
+                }
+                Method changeBGSlot = bgSlot.getClass().getDeclaredMethod("changeBGSlot");
+                changeBGSlot.setAccessible(true);
+                changeBGSlot.invoke(bgSlot);
+                log(Log.INFO, TAG, "Re-applied BGSlotManager limits live");
                 return;
             }
-            // Only apply if BGSlotManager.mDynamicHiddenApp has finished boot init
-            Field dhaField = bgSlot.getClass().getDeclaredField("mDynamicHiddenApp");
-            dhaField.setAccessible(true);
-            if (dhaField.get(bgSlot) == null) {
+
+            // Android 11-12 (One UI 3-4): DynamicHiddenApp.updateDefaultCachedMAX()
+            Field constantsField = dha.getClass().getDeclaredField("mConstants");
+            constantsField.setAccessible(true);
+            if (constantsField.get(dha) == null) {
                 return;
             }
-            Method changeBGSlot = bgSlot.getClass().getDeclaredMethod("changeBGSlot");
-            getInvoker(changeBGSlot).invoke(bgSlot);
-            log(Log.INFO, TAG, "Re-applied BGSlotManager limits live");
+            Method updateCachedMax = dha.getClass().getDeclaredMethod("updateDefaultCachedMAX");
+            updateCachedMax.setAccessible(true);
+            updateCachedMax.invoke(dha);
+            log(Log.INFO, TAG, "Re-applied DynamicHiddenApp limits live (One UI 3/4)");
         } catch (Throwable t) {
-            log(Log.WARN, TAG, "Could not live-apply BGSlotManager limits", t);
+            log(Log.WARN, TAG, "Could not live-apply SLMK slot limits", t);
         }
     }
 
