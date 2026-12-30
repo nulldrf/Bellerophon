@@ -22,12 +22,12 @@ public final class Prefs {
     public static final String KEY_CHIMERA_TARGET_FREE_MB = "chimera_target_free_mb";
     public static final int DEF_CHIMERA_TARGET_FREE_MB = 350;
     public static final int MIN_CHIMERA_TARGET_FREE_MB = 100;
-    public static final int MAX_CHIMERA_TARGET_FREE_MB = 1200;
+    public static final int MAX_CHIMERA_TARGET_FREE_MB = 2000;
 
     public static final String KEY_CHIMERA_PROTECTED_COUNT = "chimera_protected_count";
     public static final int DEF_CHIMERA_PROTECTED_COUNT = 18;
     public static final int MIN_CHIMERA_PROTECTED_COUNT = 4;
-    public static final int MAX_CHIMERA_PROTECTED_COUNT = 32;
+    public static final int MAX_CHIMERA_PROTECTED_COUNT = 48;
 
     // Chimera extra kills
     public static final String KEY_BLOCK_QUICK_RECLAIM = "block_quick_reclaim";
