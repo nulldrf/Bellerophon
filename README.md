@@ -15,5 +15,5 @@ Modern **libxposed API 102** Xposed module for Samsung One UI that slays or tame
 - **Cache freezing compatible**: Does not touch cgroup/SIGSTOP freezer, `CachedAppOptimizer`, `ProcessList.setOomAdj`, or signal hooks.
 
 ## Requirements
-- Samsung device running **One UI 3–8 (Android 11–16)** with an Xposed framework supporting **libxposed API 102**
+- Samsung device running **One UI 3–9 (Android 11–17)** with an Xposed framework supporting **libxposed API 102**
 - Scope: `system` (System Framework)
