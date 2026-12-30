@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.PhotoSizeSelectLarge
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
@@ -108,10 +107,6 @@ private data class BellerophonUiState(
     val lmkdDisableCmaSub: Boolean = Prefs.DEF_LMKD_DISABLE_CMA_SUB,
     val lmkdTuneFreelimit: Boolean = Prefs.DEF_LMKD_TUNE_FREELIMIT,
     val lmkdFreelimitVal: Int = Prefs.DEF_LMKD_FREELIMIT_VAL,
-    val lmkdTunePsiMedium: Boolean = Prefs.DEF_LMKD_TUNE_PSI_MEDIUM,
-    val lmkdPsiMediumMs: Int = Prefs.DEF_LMKD_PSI_MEDIUM_MS,
-    val lmkdTunePsiCritical: Boolean = Prefs.DEF_LMKD_TUNE_PSI_CRITICAL,
-    val lmkdPsiCriticalMs: Int = Prefs.DEF_LMKD_PSI_CRITICAL_MS,
 )
 
 private fun readState(sp: SharedPreferences): BellerophonUiState = BellerophonUiState(
@@ -134,10 +129,6 @@ private fun readState(sp: SharedPreferences): BellerophonUiState = BellerophonUi
     lmkdDisableCmaSub = sp.getBoolean(Prefs.KEY_LMKD_DISABLE_CMA_SUB, Prefs.DEF_LMKD_DISABLE_CMA_SUB),
     lmkdTuneFreelimit = sp.getBoolean(Prefs.KEY_LMKD_TUNE_FREELIMIT, Prefs.DEF_LMKD_TUNE_FREELIMIT),
     lmkdFreelimitVal = sp.getInt(Prefs.KEY_LMKD_FREELIMIT_VAL, Prefs.DEF_LMKD_FREELIMIT_VAL),
-    lmkdTunePsiMedium = sp.getBoolean(Prefs.KEY_LMKD_TUNE_PSI_MEDIUM, Prefs.DEF_LMKD_TUNE_PSI_MEDIUM),
-    lmkdPsiMediumMs = sp.getInt(Prefs.KEY_LMKD_PSI_MEDIUM_MS, Prefs.DEF_LMKD_PSI_MEDIUM_MS),
-    lmkdTunePsiCritical = sp.getBoolean(Prefs.KEY_LMKD_TUNE_PSI_CRITICAL, Prefs.DEF_LMKD_TUNE_PSI_CRITICAL),
-    lmkdPsiCriticalMs = sp.getInt(Prefs.KEY_LMKD_PSI_CRITICAL_MS, Prefs.DEF_LMKD_PSI_CRITICAL_MS),
 )
 
 private fun readSystemPropSafe(key: String): String = runCatching {
@@ -147,18 +138,12 @@ private fun readSystemPropSafe(key: String): String = runCatching {
 }.getOrDefault("")
 
 /**
- * Best-effort UI check for custom One UI ports using legacy kernel LMK or vmpressure.
+ * Best-effort UI check for custom One UI ports using legacy kernel LMK.
  * Only returns false on explicit negative signals (never on SELinux-hidden empty values);
- * system_server enforces the authoritative runtime gate including /proc/pressure/memory.
+ * system_server enforces the authoritative runtime gate.
  */
-private fun detectLmkdUiStatus(): Pair<Boolean, Boolean> {
-    val lmkdSvc = readSystemPropSafe("init.svc.lmkd")
-    val lmkdAvailable = !lmkdSvc.equals("stopped", ignoreCase = true)
-    val psiEnabled = lmkdAvailable
-        && !readSystemPropSafe("ro.slmk.use_psi").equals("false", ignoreCase = true)
-        && !readSystemPropSafe("ro.lmk.use_psi").equals("false", ignoreCase = true)
-    return lmkdAvailable to psiEnabled
-}
+private fun isUserspaceLmkdUiAvailable(): Boolean =
+    !readSystemPropSafe("init.svc.lmkd").equals("stopped", ignoreCase = true)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -579,15 +564,10 @@ private fun BellerophonScreen() {
 
             // 6. Native LMKD Tuning (live socket parameters via ProcessList.setLmkdParameter — off by default)
             item {
-                val (lmkdAvailable, psiSupported) = remember { detectLmkdUiStatus() }
+                val lmkdAvailable = remember { isUserspaceLmkdUiAvailable() }
                 val bgKeepingSupported = lmkdAvailable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 val showFreelimit = lmkdAvailable && state.lmkdTuneFreelimit
-                val showPsiMed = psiSupported && state.lmkdTunePsiMedium
-                val showPsiCrit = psiSupported && state.lmkdTunePsiCritical
-                val totalItems = 5 +
-                    (if (showFreelimit) 1 else 0) +
-                    (if (showPsiMed) 1 else 0) +
-                    (if (showPsiCrit) 1 else 0)
+                val totalItems = 3 + (if (showFreelimit) 1 else 0)
                 var idx = 0
 
                 PreferenceGroup(
@@ -673,86 +653,6 @@ private fun BellerophonScreen() {
                             },
                         )
                     }
-
-                    SegmentedSwitchItem(
-                        title = "Custom PSI Medium Threshold",
-                        description = if (psiSupported) {
-                            "Override lmkd medium-pressure stall trigger (stock: 70 ms)"
-                        } else {
-                            "Requires userspace lmkd with kernel PSI enabled"
-                        },
-                        icon = Icons.Rounded.Speed,
-                        checked = psiSupported && state.lmkdTunePsiMedium,
-                        enabled = state.masterEnabled && psiSupported,
-                        index = idx++,
-                        count = totalItems,
-                        onCheckedChange = { checked ->
-                            update(
-                                transform = { copy(lmkdTunePsiMedium = checked) },
-                                write = { putBoolean(Prefs.KEY_LMKD_TUNE_PSI_MEDIUM, checked) },
-                            )
-                        },
-                    )
-
-                    if (showPsiMed) {
-                        SegmentedSliderItem(
-                            title = "PSI Medium Stall",
-                            description = "Higher ms tolerates brief app-launch & zRAM spikes (50–500 ms)",
-                            value = state.lmkdPsiMediumMs,
-                            valueRange = Prefs.MIN_LMKD_PSI_MEDIUM_MS..Prefs.MAX_LMKD_PSI_MEDIUM_MS,
-                            step = 10,
-                            unitSuffix = " ms",
-                            enabled = state.masterEnabled,
-                            index = idx++,
-                            count = totalItems,
-                            onValueCommit = { v ->
-                                update(
-                                    transform = { copy(lmkdPsiMediumMs = v) },
-                                    write = { putInt(Prefs.KEY_LMKD_PSI_MEDIUM_MS, v) },
-                                )
-                            },
-                        )
-                    }
-
-                    SegmentedSwitchItem(
-                        title = "Custom PSI Critical Threshold",
-                        description = if (psiSupported) {
-                            "Override lmkd critical-pressure stall trigger (stock: 120–150 ms)"
-                        } else {
-                            "Requires userspace lmkd with kernel PSI enabled"
-                        },
-                        icon = Icons.Rounded.Warning,
-                        checked = psiSupported && state.lmkdTunePsiCritical,
-                        enabled = state.masterEnabled && psiSupported,
-                        index = idx++,
-                        count = totalItems,
-                        onCheckedChange = { checked ->
-                            update(
-                                transform = { copy(lmkdTunePsiCritical = checked) },
-                                write = { putBoolean(Prefs.KEY_LMKD_TUNE_PSI_CRITICAL, checked) },
-                            )
-                        },
-                    )
-
-                    if (showPsiCrit) {
-                        SegmentedSliderItem(
-                            title = "PSI Critical Stall",
-                            description = "Higher ms delays critical kills while keeping OOM recovery active (100–700 ms)",
-                            value = state.lmkdPsiCriticalMs,
-                            valueRange = Prefs.MIN_LMKD_PSI_CRITICAL_MS..Prefs.MAX_LMKD_PSI_CRITICAL_MS,
-                            step = 10,
-                            unitSuffix = " ms",
-                            enabled = state.masterEnabled,
-                            index = idx++,
-                            count = totalItems,
-                            onValueCommit = { v ->
-                                update(
-                                    transform = { copy(lmkdPsiCriticalMs = v) },
-                                    write = { putInt(Prefs.KEY_LMKD_PSI_CRITICAL_MS, v) },
-                                )
-                            },
-                        )
-                    }
                 }
             }
 
@@ -834,10 +734,6 @@ private fun BellerophonScreen() {
                                     .putBoolean(Prefs.KEY_LMKD_DISABLE_CMA_SUB, defaults.lmkdDisableCmaSub)
                                     .putBoolean(Prefs.KEY_LMKD_TUNE_FREELIMIT, defaults.lmkdTuneFreelimit)
                                     .putInt(Prefs.KEY_LMKD_FREELIMIT_VAL, defaults.lmkdFreelimitVal)
-                                    .putBoolean(Prefs.KEY_LMKD_TUNE_PSI_MEDIUM, defaults.lmkdTunePsiMedium)
-                                    .putInt(Prefs.KEY_LMKD_PSI_MEDIUM_MS, defaults.lmkdPsiMediumMs)
-                                    .putBoolean(Prefs.KEY_LMKD_TUNE_PSI_CRITICAL, defaults.lmkdTunePsiCritical)
-                                    .putInt(Prefs.KEY_LMKD_PSI_CRITICAL_MS, defaults.lmkdPsiCriticalMs)
                                     .apply()
                                 Toast.makeText(context, "Defaults restored", Toast.LENGTH_SHORT).show()
                             },
