@@ -43,12 +43,12 @@ public final class Prefs {
     public static final String KEY_SLMK_CACHED_MAX = "slmk_cached_max";
     public static final int DEF_SLMK_CACHED_MAX = 32;
     public static final int MIN_SLMK_CACHED_MAX = 8;
-    public static final int MAX_SLMK_CACHED_MAX = 64;
+    public static final int MAX_SLMK_CACHED_MAX = 128;
 
     public static final String KEY_SLMK_EMPTY_MAX = "slmk_empty_max";
     public static final int DEF_SLMK_EMPTY_MAX = 48;
     public static final int MIN_SLMK_EMPTY_MAX = 16;
-    public static final int MAX_SLMK_EMPTY_MAX = 96;
+    public static final int MAX_SLMK_EMPTY_MAX = 128;
 
     public static final String KEY_SLMK_BLOCK_SLOT_SHRINK = "slmk_block_slot_shrink";
     public static final boolean DEF_SLMK_BLOCK_SLOT_SHRINK = true;
