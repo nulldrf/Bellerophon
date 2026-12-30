@@ -6,6 +6,7 @@ import android.util.Log;
 
 import androidx.annotation.NonNull;
 
+import java.io.File;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -21,7 +22,7 @@ import io.github.libxposed.api.XposedModule;
  * Strictly scoped to system_server only; detaches immediately if ever loaded in any
  * other process. Targets exclusively Samsung Chimera and SLMK (BGSlotManager /
  * DynamicHiddenApp / CameraKillModeManager / CustomEFKManager / KillPolicyManager).
- * Verified across Android 11–16 (One UI 3–8) services.jar layouts.
+ * Verified across Android 11–17 (One UI 3–9) services.jar layouts.
  * Cache freezing compatible: never hooks cgroup/SIGSTOP freezer, CachedAppOptimizer,
  * ProcessList.setOomAdj, or signal dispatch.
  *
@@ -40,7 +41,7 @@ public class BellerophonModule extends XposedModule {
     private volatile int stockCachedMax = -1;
     private volatile int stockEmptyMax = -1;
 
-    // Preserved ChimeraStrategy instance & stock fields for Android 15/16 (One UI 7/8 R8-inlined getters)
+    // Preserved ChimeraStrategy instance & stock fields for Android 15-17 (One UI 7-9 R8-inlined getters)
     private volatile boolean useStrategyFieldFallback = false;
     private volatile Object chimeraStrategyInstance;
     private volatile long stockMemFreeTarget = -1L;
@@ -60,15 +61,19 @@ public class BellerophonModule extends XposedModule {
     private volatile boolean slmkBlockSlotShrink = Prefs.DEF_SLMK_BLOCK_SLOT_SHRINK;
     private volatile boolean slmkBlockCamKillBoost = Prefs.DEF_SLMK_BLOCK_CAM_KILL_BOOST;
 
-    // Samsung ProcessList.setLmkdParameter wire IDs (frozen across Android 11-16 / One UI 3-8)
+    // Samsung ProcessList.setLmkdParameter wire IDs (frozen across Android 11-17 / One UI 3-9)
     private static final int LMK_PARAM_ENABLE_CMARBINFREE_SUB = 11;
     private static final int LMK_PARAM_FREELIMIT_VAL = 14;
+    private static final int LMK_PARAM_PSI_MEDIUM_TH = 16;
+    private static final int LMK_PARAM_PSI_CRITICAL_TH = 17;
     private static final int LMK_PARAM_SET_BG_KEEPING = 19; // Android 13+ (API 33 / One UI 5+) only
 
     // Independent per-option touched flags so enabling one option never overwrites untouched LMKD params
     private volatile boolean lmkdBgKeepingTouched = false;
     private volatile boolean lmkdCmaSubTouched = false;
     private volatile boolean lmkdFreelimitTouched = false;
+    private volatile boolean lmkdPsiMediumTouched = false;
+    private volatile boolean lmkdPsiCriticalTouched = false;
 
     private volatile boolean vmLockWatermark = Prefs.DEF_VM_LOCK_WATERMARK;
     private volatile int vmWatermarkScale = Prefs.DEF_VM_WATERMARK_SCALE;
@@ -78,6 +83,10 @@ public class BellerophonModule extends XposedModule {
     private volatile boolean lmkdDisableCmaSub = Prefs.DEF_LMKD_DISABLE_CMA_SUB;
     private volatile boolean lmkdTuneFreelimit = Prefs.DEF_LMKD_TUNE_FREELIMIT;
     private volatile int lmkdFreelimitVal = Prefs.DEF_LMKD_FREELIMIT_VAL;
+    private volatile boolean lmkdTunePsiMedium = Prefs.DEF_LMKD_TUNE_PSI_MEDIUM;
+    private volatile int lmkdPsiMediumMs = Prefs.DEF_LMKD_PSI_MEDIUM_MS;
+    private volatile boolean lmkdTunePsiCritical = Prefs.DEF_LMKD_TUNE_PSI_CRITICAL;
+    private volatile int lmkdPsiCriticalMs = Prefs.DEF_LMKD_PSI_CRITICAL_MS;
 
     @Override
     public void onModuleLoaded(@NonNull ModuleLoadedParam param) {
@@ -127,7 +136,9 @@ public class BellerophonModule extends XposedModule {
                     this.stockProtectedLmkd,
                     this.lmkdBgKeepingTouched,
                     this.lmkdCmaSubTouched,
-                    this.lmkdFreelimitTouched
+                    this.lmkdFreelimitTouched,
+                    this.lmkdPsiMediumTouched,
+                    this.lmkdPsiCriticalTouched
             });
             log(Log.INFO, TAG, "onHotReloading: state saved, ready to hand off to new generation");
             return true;
@@ -185,6 +196,14 @@ public class BellerophonModule extends XposedModule {
                     }
                     if (arr[9] instanceof Boolean b) {
                         this.lmkdFreelimitTouched = b;
+                    }
+                }
+                if (arr.length >= 12) {
+                    if (arr[10] instanceof Boolean b) {
+                        this.lmkdPsiMediumTouched = b;
+                    }
+                    if (arr[11] instanceof Boolean b) {
+                        this.lmkdPsiCriticalTouched = b;
                     }
                 }
             } else if (saved instanceof ClassLoader cl) {
@@ -286,7 +305,9 @@ public class BellerophonModule extends XposedModule {
                         + " vmSwappiness=" + vmLockSwappiness + "(" + vmSwappiness + ")"
                         + " lmkdBgKeep=" + lmkdBgKeeping
                         + " lmkdNoCmaSub=" + lmkdDisableCmaSub
-                        + " lmkdFreelimit=" + lmkdTuneFreelimit + "(" + lmkdFreelimitVal + ")");
+                        + " lmkdFreelimit=" + lmkdTuneFreelimit + "(" + lmkdFreelimitVal + ")"
+                        + " lmkdPsiMed=" + lmkdTunePsiMedium + "(" + lmkdPsiMediumMs + "ms)"
+                        + " lmkdPsiCrit=" + lmkdTunePsiCritical + "(" + lmkdPsiCriticalMs + "ms)");
                 if (this.systemClassLoader != null
                         && (key == null
                         || Prefs.KEY_MASTER_ENABLED.equals(key)
@@ -317,7 +338,11 @@ public class BellerophonModule extends XposedModule {
                         || Prefs.KEY_LMKD_BG_KEEPING.equals(key)
                         || Prefs.KEY_LMKD_DISABLE_CMA_SUB.equals(key)
                         || Prefs.KEY_LMKD_TUNE_FREELIMIT.equals(key)
-                        || Prefs.KEY_LMKD_FREELIMIT_VAL.equals(key))) {
+                        || Prefs.KEY_LMKD_FREELIMIT_VAL.equals(key)
+                        || Prefs.KEY_LMKD_TUNE_PSI_MEDIUM.equals(key)
+                        || Prefs.KEY_LMKD_PSI_MEDIUM_MS.equals(key)
+                        || Prefs.KEY_LMKD_TUNE_PSI_CRITICAL.equals(key)
+                        || Prefs.KEY_LMKD_PSI_CRITICAL_MS.equals(key))) {
                     applyLmkdParamsNow(this.systemClassLoader);
                 }
             };
@@ -375,6 +400,14 @@ public class BellerophonModule extends XposedModule {
         this.lmkdFreelimitVal = clamp(
                 sp.getInt(Prefs.KEY_LMKD_FREELIMIT_VAL, Prefs.DEF_LMKD_FREELIMIT_VAL),
                 Prefs.MIN_LMKD_FREELIMIT_VAL, Prefs.MAX_LMKD_FREELIMIT_VAL);
+        this.lmkdTunePsiMedium = sp.getBoolean(Prefs.KEY_LMKD_TUNE_PSI_MEDIUM, Prefs.DEF_LMKD_TUNE_PSI_MEDIUM);
+        this.lmkdPsiMediumMs = clamp(
+                sp.getInt(Prefs.KEY_LMKD_PSI_MEDIUM_MS, Prefs.DEF_LMKD_PSI_MEDIUM_MS),
+                Prefs.MIN_LMKD_PSI_MEDIUM_MS, Prefs.MAX_LMKD_PSI_MEDIUM_MS);
+        this.lmkdTunePsiCritical = sp.getBoolean(Prefs.KEY_LMKD_TUNE_PSI_CRITICAL, Prefs.DEF_LMKD_TUNE_PSI_CRITICAL);
+        this.lmkdPsiCriticalMs = clamp(
+                sp.getInt(Prefs.KEY_LMKD_PSI_CRITICAL_MS, Prefs.DEF_LMKD_PSI_CRITICAL_MS),
+                Prefs.MIN_LMKD_PSI_CRITICAL_MS, Prefs.MAX_LMKD_PSI_CRITICAL_MS);
     }
 
     private static int clamp(int val, int min, int max) {
@@ -1329,27 +1362,29 @@ public class BellerophonModule extends XposedModule {
         return Boolean.parseBoolean(getSystemProperty("ro.slmk." + slmkName, Boolean.toString(fallback)));
     }
 
-    private static int resolveStockFreelimitVal(ClassLoader cl) {
-        String devCfg = getSystemProperty("persist.device_config.slmkd_native.freelimit_val", "");
+    private static int resolveStockSlmkInt(ClassLoader cl, String slmkName, String dhaFieldName, int fallback) {
+        String devCfg = getSystemProperty("persist.device_config.slmkd_native." + slmkName, "");
         if (!devCfg.isEmpty()) {
             try {
                 return Integer.parseInt(devCfg);
             } catch (NumberFormatException ignored) {
             }
         }
-        if (cl != null) {
+        if (dhaFieldName != null && cl != null) {
             try {
                 Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
-                Field fFree = dhaClass.getDeclaredField("LMK_FREELIMIT_VAL");
-                fFree.setAccessible(true);
-                return fFree.getInt(null);
+                Field f = dhaClass.getDeclaredField(dhaFieldName);
+                f.setAccessible(true);
+                return f.getInt(null);
             } catch (Throwable ignored) {
             }
+        }
+        if (cl != null) {
             try {
                 Class<?> propMgr = cl.loadClass("com.android.server.bgslotmanager.BgAppPropManager");
                 Method m = propMgr.getDeclaredMethod("getSlmkPropertyInt", String.class, String.class);
                 m.setAccessible(true);
-                Object res = m.invoke(null, "freelimit_val", "11");
+                Object res = m.invoke(null, slmkName, Integer.toString(fallback));
                 if (res instanceof Integer v) {
                     return v;
                 }
@@ -1357,10 +1392,61 @@ public class BellerophonModule extends XposedModule {
             }
         }
         try {
-            return Integer.parseInt(getSystemProperty("ro.slmk.freelimit_val", "11"));
+            return Integer.parseInt(getSystemProperty("ro.slmk." + slmkName, Integer.toString(fallback)));
         } catch (NumberFormatException ignored) {
-            return 11;
+            return fallback;
         }
+    }
+
+    /**
+     * Verifies userspace lmkd is actually running (guards custom One UI ports on older
+     * devices that removed lmkd in favor of legacy in-kernel lowmemorykiller).
+     */
+    private boolean isUserspaceLmkdActive(ClassLoader cl) {
+        String svcState = getSystemProperty("init.svc.lmkd", "");
+        if ("stopped".equals(svcState)
+                || (!"running".equals(svcState) && !new File("/dev/socket/lmkd").exists())) {
+            log(Log.WARN, TAG, "Skipping Native LMKD tuning: userspace lmkd not running (init.svc.lmkd=" + svcState + ")");
+            return false;
+        }
+        try {
+            Class<?> dhaClass = cl.loadClass("com.android.server.am.DynamicHiddenApp");
+            Field fUserspace = dhaClass.getDeclaredField("LMK_ENABLE_USERSPACE_LMK");
+            fUserspace.setAccessible(true);
+            if (!fUserspace.getBoolean(null)) {
+                log(Log.WARN, TAG, "Skipping Native LMKD tuning: DynamicHiddenApp.LMK_ENABLE_USERSPACE_LMK=false (legacy kernel LMK)");
+                return false;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> secCfgClass = cl.loadClass("com.android.server.am.SecLmkdConfig");
+            Field fUseParam = secCfgClass.getDeclaredField("USE_LMK_SET_PARAMETER");
+            fUseParam.setAccessible(true);
+            if (!fUseParam.getBoolean(null)) {
+                log(Log.WARN, TAG, "Skipping Native LMKD tuning: SecLmkdConfig.USE_LMK_SET_PARAMETER=false");
+                return false;
+            }
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    /**
+     * Verifies kernel CONFIG_PSI (/proc/pressure/memory) and Samsung lmkd PSI mode are active.
+     */
+    private boolean isPsiMonitorSupported(ClassLoader cl) {
+        if (!new File("/proc/pressure/memory").exists()) {
+            log(Log.WARN, TAG, "Skipping PSI tuning: /proc/pressure/memory absent (kernel lacks PSI)");
+            return false;
+        }
+        if (!resolveStockSlmkBool(cl, "use_psi", null, true)
+                || "false".equalsIgnoreCase(getSystemProperty("persist.device_config.lmkd_native.use_psi", ""))
+                || "false".equalsIgnoreCase(getSystemProperty("ro.lmk.use_psi", ""))) {
+            log(Log.WARN, TAG, "Skipping PSI tuning: lmkd is configured for legacy vmpressure (use_psi=false)");
+            return false;
+        }
+        return true;
     }
 
     private void applyLmkdParamsNow(ClassLoader cl) {
@@ -1379,8 +1465,24 @@ public class BellerophonModule extends XposedModule {
         boolean wantFreelimit = this.masterEnabled && this.lmkdTuneFreelimit;
         boolean sendFreelimit = wantFreelimit || this.lmkdFreelimitTouched;
 
-        if (!sendBgKeep && !sendCmaSub && !sendFreelimit) {
+        boolean wantPsiMed = this.masterEnabled && this.lmkdTunePsiMedium;
+        boolean sendPsiMed = wantPsiMed || this.lmkdPsiMediumTouched;
+
+        boolean wantPsiCrit = this.masterEnabled && this.lmkdTunePsiCritical;
+        boolean sendPsiCrit = wantPsiCrit || this.lmkdPsiCriticalTouched;
+
+        if (!sendBgKeep && !sendCmaSub && !sendFreelimit && !sendPsiMed && !sendPsiCrit) {
             return;
+        }
+        if (!isUserspaceLmkdActive(cl)) {
+            return;
+        }
+        if ((sendPsiMed || sendPsiCrit) && !isPsiMonitorSupported(cl)) {
+            sendPsiMed = false;
+            sendPsiCrit = false;
+            if (!sendBgKeep && !sendCmaSub && !sendFreelimit) {
+                return;
+            }
         }
         try {
             Class<?> plClass = cl.loadClass("com.android.server.am.ProcessList");
@@ -1406,11 +1508,32 @@ public class BellerophonModule extends XposedModule {
             }
 
             if (sendFreelimit) {
-                int val = wantFreelimit ? this.lmkdFreelimitVal : resolveStockFreelimitVal(cl);
+                int val = wantFreelimit ? this.lmkdFreelimitVal
+                        : resolveStockSlmkInt(cl, "freelimit_val", "LMK_FREELIMIT_VAL", 11);
                 setParam.invoke(null, LMK_PARAM_FREELIMIT_VAL, val);
                 this.lmkdFreelimitTouched = wantFreelimit;
                 if (summary.length() > 0) summary.append(", ");
                 summary.append("freelimitVal=").append(val);
+            }
+
+            if (sendPsiMed) {
+                int rawVal = wantPsiMed ? this.lmkdPsiMediumMs
+                        : resolveStockSlmkInt(cl, "psi_medium", "LMK_PSI_MEDIUM_TH", 70);
+                int val = clamp(rawVal, 1, 999);
+                setParam.invoke(null, LMK_PARAM_PSI_MEDIUM_TH, val);
+                this.lmkdPsiMediumTouched = wantPsiMed;
+                if (summary.length() > 0) summary.append(", ");
+                summary.append("psiMediumMs=").append(val);
+            }
+
+            if (sendPsiCrit) {
+                int rawVal = wantPsiCrit ? this.lmkdPsiCriticalMs
+                        : resolveStockSlmkInt(cl, "psi_critical", "LMK_PSI_CRITICAL_TH", 120);
+                int val = clamp(rawVal, 1, 999);
+                setParam.invoke(null, LMK_PARAM_PSI_CRITICAL_TH, val);
+                this.lmkdPsiCriticalTouched = wantPsiCrit;
+                if (summary.length() > 0) summary.append(", ");
+                summary.append("psiCriticalMs=").append(val);
             }
 
             log(Log.INFO, TAG, "Applied Native LMKD params (" + summary + ")");

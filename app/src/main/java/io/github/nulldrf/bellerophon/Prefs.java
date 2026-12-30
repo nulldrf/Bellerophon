@@ -88,6 +88,22 @@ public final class Prefs {
     public static final int MIN_LMKD_FREELIMIT_VAL = 6;
     public static final int MAX_LMKD_FREELIMIT_VAL = 15;
 
+    public static final String KEY_LMKD_TUNE_PSI_MEDIUM = "lmkd_tune_psi_medium";
+    public static final boolean DEF_LMKD_TUNE_PSI_MEDIUM = false;
+
+    public static final String KEY_LMKD_PSI_MEDIUM_MS = "lmkd_psi_medium_ms";
+    public static final int DEF_LMKD_PSI_MEDIUM_MS = 120;
+    public static final int MIN_LMKD_PSI_MEDIUM_MS = 50;
+    public static final int MAX_LMKD_PSI_MEDIUM_MS = 500;
+
+    public static final String KEY_LMKD_TUNE_PSI_CRITICAL = "lmkd_tune_psi_critical";
+    public static final boolean DEF_LMKD_TUNE_PSI_CRITICAL = false;
+
+    public static final String KEY_LMKD_PSI_CRITICAL_MS = "lmkd_psi_critical_ms";
+    public static final int DEF_LMKD_PSI_CRITICAL_MS = 200;
+    public static final int MIN_LMKD_PSI_CRITICAL_MS = 100;
+    public static final int MAX_LMKD_PSI_CRITICAL_MS = 700;
+
     private Prefs() {
     }
 }
