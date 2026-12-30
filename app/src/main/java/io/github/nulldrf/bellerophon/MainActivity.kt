@@ -316,7 +316,7 @@ private fun BellerophonScreen() {
                     if (showTame) {
                         SegmentedSliderItem(
                             title = "Target Free RAM",
-                            description = "Stock 6 GB is 1100 MB. Lower values let zRAM & recents work.",
+                            description = "Stock: 630 MB (4 GB) up to 2457 MB (12–16 GB). Lower lets zRAM & recents work.",
                             value = state.targetFreeMb,
                             valueRange = Prefs.MIN_CHIMERA_TARGET_FREE_MB..Prefs.MAX_CHIMERA_TARGET_FREE_MB,
                             step = 50,
@@ -334,7 +334,7 @@ private fun BellerophonScreen() {
 
                         SegmentedSliderItem(
                             title = "Protected LRU Processes",
-                            description = "Recent processes shielded on Home & LMKD triggers (stock: 9).",
+                            description = "Recent processes shielded on Home & LMKD triggers (stock Home: 8–14).",
                             value = state.protectedCount,
                             valueRange = Prefs.MIN_CHIMERA_PROTECTED_COUNT..Prefs.MAX_CHIMERA_PROTECTED_COUNT,
                             step = 1,
